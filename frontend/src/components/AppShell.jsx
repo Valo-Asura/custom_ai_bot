@@ -5,7 +5,7 @@ export default function AppShell({ currentUser, flashes = [], children }) {
   const loginHref = currentUser ? '/dashboard' : '/login';
   return <>
     <header className="site-header"><div className="container">
-      <div className="masthead-meta" aria-label="Project edition metadata"><span>Sketchbook build</span><span>Flask · MongoDB · Pinecone</span><span>Personal AI workspace</span></div>
+      <div className="masthead-meta" aria-label="Project edition metadata"><span>Sketchbook build</span><span>FastAPI · React</span><span>Personal AI workspace</span></div>
       <div className="nav-row">
         <a className="brand" href={loginHref}><span className="brand-kicker">Personal Knowledge Notes</span><span className="brand-title">RAG Bot Builder</span></a>
         <nav className="nav-links" aria-label="Primary navigation">{currentUser ? <>

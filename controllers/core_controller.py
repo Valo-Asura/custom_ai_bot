@@ -1,26 +1,22 @@
-from __future__ import annotations
+from fastapi import APIRouter, Request
 
-from flask import Flask, jsonify, redirect, request, url_for
-
+from controllers.view_helpers import redirect
 from database.db import database_health
 from services.auth_service import get_current_user
 from services.pinecone_service import pinecone_health
 
+router = APIRouter()
 
-def register_routes(app: Flask) -> None:
-    @app.route('/')
-    def home() -> str:
-        if get_current_user():
-            return redirect(url_for('dashboard'))
-        return redirect(url_for('login'))
 
-    @app.route('/healthz')
-    def healthz():
-        deep_check = request.args.get('deep') == '1'
-        return jsonify(
-            {
-                'status': 'ok',
-                'database': database_health(check_remote=deep_check),
-                'pinecone': pinecone_health(check_remote=deep_check),
-            }
-        )
+@router.get('/')
+def home(request: Request):
+    return redirect('/dashboard' if get_current_user(request) else '/login')
+
+
+@router.get('/healthz')
+def healthz(deep: str = '0'):
+    return {
+        'status': 'ok',
+        'database': database_health(check_remote=deep == '1'),
+        'pinecone': pinecone_health(check_remote=deep == '1'),
+    }

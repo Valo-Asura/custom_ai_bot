@@ -1,0 +1,2 @@
+# Optional on-device embeddings for the local SQLite deployment.
+fastembed>=0.7,<1

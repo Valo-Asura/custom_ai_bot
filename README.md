@@ -1,8 +1,8 @@
 # Personal RAG AI Bot Builder
 
-A lightweight Flask app for building personal AI assistants that answer from uploaded documents.
+A lightweight FastAPI app for building personal AI assistants that answer from uploaded documents.
 
-Users can create a bot profile, choose AI providers, upload PDF/DOCX/TXT files, and chat against a private Pinecone-backed knowledge base.
+Users can create a bot profile, choose AI providers, upload PDF/DOCX/TXT files, and chat against a private knowledge base.
 
 Live app:
 
@@ -28,43 +28,43 @@ https://personal-ai-bot-builder-sigma.vercel.app
 
 | Layer | Tech |
 | --- | --- |
-| App | Flask application factory |
+| App | FastAPI application factory |
 | Controllers | Route modules in `controllers/` |
-| Views | React pages bootstrapped by Flask from `templates/react_page.html` |
+| Views | React pages bootstrapped by FastAPI from `templates/react_page.html` |
 | Services | Business logic in `services/` |
 | UI | React, Vite, CSS design tokens |
-| Auth | Flask sessions, user/admin guards |
+| Auth | Signed Starlette sessions, user/admin guards |
 | Data | MongoDB Atlas in production, SQLite locally |
-| Vector DB | Pinecone namespaces per user |
-| Documents | PyPDF2, python-docx, TXT parser |
+| Vector DB | SQLite for a small local index or Pinecone for hosted deployments |
+| Documents | pypdf, python-docx, TXT parser |
 | Chunking | `langchain-text-splitters` |
 | Chat | Groq, OpenRouter, Gemini, Hugging Face, Ollama |
-| Embeddings | Gemini, Hugging Face, Pinecone, Ollama, sentence-transformers |
+| Embeddings | Gemini, Hugging Face, Pinecone, Ollama, sentence-transformers, FastEmbed |
 | Deploy | Vercel Python Functions |
 
 ## Project Structure
 
 ```text
-app.py                 # Flask app factory and bootstrap
+app.py                 # FastAPI app factory and bootstrap
 config.py              # Runtime config and environment defaults
 controllers/           # Route handlers grouped by workflow
 database/              # SQLite schema plus MongoDB/SQLite adapter layer
 services/              # Auth, RAG, provider, document, and vector logic
-templates/             # Flask-to-React bootstrap shell
+templates/             # FastAPI-to-React bootstrap shell
 frontend/src/           # React application and page components
 frontend/package.json   # Frontend dependencies and Vite commands
 static/style.css        # Theme styles and design tokens
-static/dist/            # Built React assets served by Flask and Vercel
+static/dist/            # Built React assets served by FastAPI and Vercel
 docs/screenshots/      # README screenshots
 uploads/               # Local upload folder; ignored except .gitkeep
 ```
 
-The Flask application remains the backend for sessions, forms, uploads, and service calls. React renders the interface from page data supplied by Flask, while the existing routes and server-side workflows remain in place.
+The FastAPI application remains the backend for sessions, forms, uploads, and service calls. React renders the interface from page data supplied by FastAPI, while the existing routes and server-side workflows remain in place.
 
 The backend structure follows a practical MVC split:
 
 - **Controllers:** request/response flow only
-- **Views:** React components in `frontend/src/`, with Flask-provided page data
+- **Views:** React components in `frontend/src/`, with FastAPI-provided page data
 - **Model/Data:** `database/` persistence adapter plus service-layer domain operations
 
 ## Workflow
@@ -81,13 +81,15 @@ flowchart LR
     I --> J[Generate answer]
 ```
 
+For credential-free local ingestion, use the [FastEmbed and SQLite setup](docs/ingestion.md#local-setup). Enable [background document ingestion](docs/ingestion.md) to queue uploads in SQLite or MongoDB, orchestrate them with n8n, and process documents in a dedicated Python worker. The synchronous upload path is available when the feature flag is off.
+
 ## Performance Notes
 
 - Static CSS/JS is served with immutable cache headers.
 - UI uses system fonts, so no remote font request is needed.
 - Page-load animation was removed to avoid first-paint work and screenshot fade.
 - React page components and interactions live in `frontend/src/main.jsx`.
-- Vite bundles the React app into `static/dist/` for Flask and Vercel.
+- Vite bundles the React app into `static/dist/` for FastAPI and Vercel.
 - Chat defaults are tuned for Vercel free-tier response time: shorter HTTP read timeout, smaller answer token budget, and fewer retrieved chunks.
 - Local-only providers fail fast on Vercel instead of hanging.
 - SQLite fallback creates its schema on connection, so local/dev fallback recovers if the generated DB file is removed.
@@ -116,13 +118,13 @@ cd ..
 Run locally:
 
 ```bash
-flask --app app run --host 127.0.0.1 --port 5000
+.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
 Open:
 
 ```text
-http://127.0.0.1:5000
+http://127.0.0.1:8000
 ```
 
 Default local admin credentials come from environment variables:
@@ -135,7 +137,7 @@ ADMIN_PASSWORD=admin123
 ## Required Environment
 
 ```bash
-FLASK_SECRET_KEY=replace-me
+APP_SECRET_KEY=replace-me
 MONGODB_URI=mongodb+srv://...
 MONGODB_DB_NAME=personal-ai-bot-builder
 
@@ -150,7 +152,7 @@ DEFAULT_EMBEDDING_PROVIDER=gemini
 DEFAULT_EMBEDDING_MODEL=gemini-embedding-001
 ```
 
-The generated `static/dist/` bundle is served by Flask. Rebuild it after frontend changes and before deploying to Vercel.
+The generated `static/dist/` bundle is served by FastAPI. Rebuild it after frontend changes and before deploying to Vercel.
 
 For first MongoDB setup:
 
@@ -193,7 +195,7 @@ If MongoDB is unavailable, the app falls back to SQLite so the UI can still load
 - 5 MB max per file
 - 5 user chat messages per account
 - Uploaded filenames are sanitized
-- Pinecone operations are scoped to `user_{id}` namespaces
+- Pinecone retrieval is scoped to the account, compatible embedding model, and published documents
 
 ## Notes For Maintenance
 

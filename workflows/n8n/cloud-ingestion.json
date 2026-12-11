@@ -1,0 +1,133 @@
+{
+  "name": "RAG — Cloud Ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-document-ingestion-cloud",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "1af6948d-72b8-56dc-8830-acacec7417e7",
+      "name": "Receive Mac ingestion event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ab1a3fb2-4514-5c4d-a91e-3b8282565103"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "34cda196-d5b2-578e-bdc9-6077398d02bd",
+              "leftValue": "={{ $json.body?.schema_version === 1 && [$json.body.job_id, $json.body.request_id].every(id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) && ($json.body.event === 'dispatch' || ($json.body.event === 'result' && $json.body.receipt?.job_id === $json.body.job_id && ['READY', 'FAILED'].includes($json.body.receipt.outcome) && Number.isSafeInteger($json.body.receipt.timestamp) && Math.abs(Date.now() / 1000 - $json.body.receipt.timestamp) < 120 && [$json.body.receipt.signature, $json.body.receipt.lease_token].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dc7204c5-c17f-5644-ab73-2430031aa83a",
+      "name": "Validate ingestion event",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { event: $json.body.event, job_id: $json.body.job_id, request_id: $json.body.request_id, execution_id: String($execution.id), ...($json.body.event === 'result' ? { receipt: $json.body.receipt } : {}) } }}",
+        "options": {
+          "responseCode": "={{ $json.body.event === 'dispatch' ? 202 : 200 }}"
+        }
+      },
+      "id": "cbf5cadb-d488-5ce6-997d-cd930ecbfa36",
+      "name": "Authorize claim or acknowledge result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"error\": \"Invalid job reference\"}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "5e258a46-f47d-55b3-b9e7-313936265d28",
+      "name": "Reject invalid ingestion event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        448,
+        208
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Mac ingestion event": {
+      "main": [
+        [
+          {
+            "node": "Validate ingestion event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate ingestion event": {
+      "main": [
+        [
+          {
+            "node": "Authorize claim or acknowledge result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject invalid ingestion event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 60,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false
+  },
+  "pinData": {},
+  "tags": []
+}

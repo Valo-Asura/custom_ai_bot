@@ -1,7 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ChatBubble from '../components/ChatBubble';
 
-export default function ChatPage({ messages: initialMessages = [] }) {
+async function readChatStream(response, onDelta) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('The chat response ended early.');
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.error) throw new Error(event.error);
+        if (event.done) return event.context_count;
+        if (event.delta) onDelta(event.delta);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export default function ChatPage({ messages: initialMessages = [], streamEnabled = false }) {
   const [messages, setMessages] = useState(initialMessages);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,14 +46,31 @@ export default function ChatPage({ messages: initialMessages = [] }) {
     setBusy(true);
     setStatus('Retrieving context...');
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    const timeoutId = window.setTimeout(() => controller.abort(), streamEnabled ? 55000 : 12000);
+    let streamed = false;
     try {
       const response = await fetch('/chat/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(streamEnabled ? { Accept: 'application/x-ndjson' } : {}),
+        },
         body: JSON.stringify({ message }),
         signal: controller.signal,
       });
+      if (response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+        let answer = '';
+        const count = await readChatStream(response, delta => {
+          answer += delta;
+          const replace = streamed;
+          const partial = { role: 'assistant', content: answer };
+          streamed = true;
+          setMessages(current => replace ? [...current.slice(0, -1), partial] : [...current, partial]);
+          setStatus('Generating response…');
+        });
+        setStatus(`${count} context chunk(s) used.`);
+        return;
+      }
       const payload = await response.json();
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'Chat request failed.');
       setMessages((current) => [...current, { role: 'assistant', content: payload.answer }]);
@@ -38,7 +79,8 @@ export default function ChatPage({ messages: initialMessages = [] }) {
       const messageText = error.name === 'AbortError'
         ? 'The request took too long for the serverless time budget. Try a shorter question or use a faster provider.'
         : error.message;
-      setMessages((current) => [...current, { role: 'assistant', content: `Error: ${messageText}` }]);
+      setMessages(current => [...(streamed ? current.slice(0, -1) : current),
+        { role: 'assistant', content: `Error: ${messageText}` }]);
       setStatus('Chat failed.');
     } finally {
       window.clearTimeout(timeoutId);

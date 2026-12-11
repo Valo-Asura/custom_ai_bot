@@ -11,6 +11,7 @@ export const MODEL_OPTIONS = {
     huggingface: ['sentence-transformers/all-MiniLM-L6-v2', 'BAAI/bge-small-en-v1.5'],
     ollama: ['nomic-embed-text', 'mxbai-embed-large', 'all-minilm'],
     pinecone: ['multilingual-e5-large'],
+    fastembed: ['BAAI/bge-small-en-v1.5'],
     'sentence-transformers': ['all-MiniLM-L6-v2', 'all-mpnet-base-v2'],
   },
 };

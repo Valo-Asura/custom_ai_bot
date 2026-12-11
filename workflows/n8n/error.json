@@ -1,0 +1,109 @@
+{
+  "name": "RAG — Ingestion Workflow Errors",
+  "id": "ragIngestionErr01",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ca5bbd27-c444-59e8-9a6f-f777352da26e",
+      "name": "Receive execution failure",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8abbf906-c09f-595d-a4c8-5251ee625799",
+              "name": "origin",
+              "value": "http://127.0.0.1:8000",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7842292c-3dd9-5263-b852-82e662a2cde2",
+      "name": "Backend origin",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Backend origin').first(0, 0).json.origin + '/api/internal/ingestion/workflow-error' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { execution_id: String($('Receive execution failure').first().json.execution?.id || 'unavailable') } }}"
+      },
+      "id": "ec680ca1-1880-5e9c-975c-65bb9b7db10f",
+      "name": "Report workflow failure",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ragInternalAuth01",
+          "name": "RAG Internal header"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive execution failure": {
+      "main": [
+        [
+          {
+            "node": "Backend origin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backend origin": {
+      "main": [
+        [
+          {
+            "node": "Report workflow failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "executionTimeout": 30
+  },
+  "versionId": "eaed3e41-c8a8-54e6-bc67-c7019b5113d6",
+  "pinData": {},
+  "tags": []
+}

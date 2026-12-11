@@ -1,27 +1,40 @@
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
+from threading import local
 from typing import Any
 
 import requests
-from flask import current_app
+from runtime import settings
+
+
+_connections = local()
+log = logging.getLogger(__name__)
+
+
+def _http() -> requests.Session:
+    if not hasattr(_connections, 'session'):
+        _connections.session = requests.Session()
+    return _connections.session
 
 
 def _timeout(*, local: bool = False) -> tuple[float, float]:
     read_timeout = (
-        current_app.config['LOCAL_HTTP_READ_TIMEOUT_SECONDS']
+        settings()['LOCAL_HTTP_READ_TIMEOUT_SECONDS']
         if local
-        else current_app.config['HTTP_READ_TIMEOUT_SECONDS']
+        else settings()['HTTP_READ_TIMEOUT_SECONDS']
     )
-    return (current_app.config['HTTP_CONNECT_TIMEOUT_SECONDS'], read_timeout)
+    return (settings()['HTTP_CONNECT_TIMEOUT_SECONDS'], read_timeout)
 
 
 def _reject_local_provider_on_vercel(provider: str) -> None:
-    if current_app.config.get('IS_VERCEL'):
+    if settings().get('IS_VERCEL'):
         raise ValueError(f'{provider} runs locally and cannot be reached from Vercel. Choose Gemini, Pinecone, or Hugging Face embeddings.')
 
 
@@ -31,8 +44,8 @@ def _normalize_embedding(vector: Any) -> list[float]:
 
 def _embed_with_ollama(model: str, texts: list[str]) -> list[list[float]]:
     _reject_local_provider_on_vercel('Ollama')
-    response = requests.post(
-        f"{current_app.config['OLLAMA_BASE_URL']}/api/embed",
+    response = _http().post(
+        f"{settings()['OLLAMA_BASE_URL']}/api/embed",
         json={'model': model, 'input': texts},
         timeout=_timeout(local=True),
     )
@@ -44,11 +57,11 @@ def _embed_with_ollama(model: str, texts: list[str]) -> list[list[float]]:
     return [_normalize_embedding(item) for item in embeddings]
 
 
-def _embed_with_gemini(model: str, api_key: str, texts: list[str]) -> list[list[float]]:
+def _embed_with_gemini(model: str, api_key: str, texts: list[str], attempts: int) -> list[list[float]]:
     if not api_key:
         raise ValueError('Google API key is required for Gemini embeddings.')
 
-    endpoint = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}'
+    endpoint = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents'
     payload = {
         'requests': [
             {
@@ -59,9 +72,9 @@ def _embed_with_gemini(model: str, api_key: str, texts: list[str]) -> list[list[
         ]
     }
     response = None
-    for attempt in range(3):
-        response = requests.post(endpoint, json=payload, timeout=_timeout())
-        if response.status_code not in {429, 503} or attempt == 2:
+    for attempt in range(attempts):
+        response = _http().post(endpoint, headers={'x-goog-api-key': api_key}, json=payload, timeout=_timeout(), allow_redirects=False)
+        if response.status_code not in {429, 503} or attempt + 1 == attempts:
             break
         time.sleep(_gemini_retry_delay(response, attempt))
 
@@ -80,7 +93,7 @@ def _embed_with_gemini(model: str, api_key: str, texts: list[str]) -> list[list[
                 'If its daily quota is exhausted, retries will not help until the quota resets.'
                 f'{detail_text}'
             ) from exc
-        raise ValueError(f"Gemini API Error: {exc.response.text if exc.response is not None else str(exc)}")
+        raise ValueError('Gemini rejected the embedding request.') from exc
     data = response.json()
     return [_normalize_embedding(item['values']) for item in data.get('embeddings', [])]
 
@@ -131,18 +144,19 @@ def _gemini_retry_delay(response: requests.Response, attempt: int) -> float:
 def _embed_with_huggingface(model: str, api_key: str | None, texts: list[str]) -> list[list[float]]:
     from huggingface_hub import InferenceClient
     if api_key:
-        client = InferenceClient(api_key=api_key)
+        client = InferenceClient(api_key=api_key, timeout=_timeout()[1])
         embeddings: list[list[float]] = []
         for text in texts:
             vector = client.feature_extraction(text, model=model)
             embeddings.append(_normalize_embedding(vector))
         return embeddings
-    if current_app.config.get('IS_VERCEL'):
+    if settings().get('IS_VERCEL'):
         raise ValueError('A Hugging Face API key is required for hosted embeddings on Vercel.')
     return _embed_with_sentence_transformers(model, texts)
 
 
-def _embed_with_sentence_transformers(model: str, texts: list[str]) -> list[list[float]]:
+@lru_cache(maxsize=1)
+def _local_encoder(model: str):
     _reject_local_provider_on_vercel('sentence-transformers')
     try:
         from sentence_transformers import SentenceTransformer
@@ -153,49 +167,68 @@ def _embed_with_sentence_transformers(model: str, texts: list[str]) -> list[list
         ) from exc
 
     selected_model = model or 'sentence-transformers/all-MiniLM-L6-v2'
-    encoder = SentenceTransformer(selected_model)
+    return SentenceTransformer(selected_model)
+
+
+def _embed_with_sentence_transformers(model: str, texts: list[str]) -> list[list[float]]:
+    encoder = _local_encoder(model)
     result = encoder.encode(texts)
     return [_normalize_embedding(item) for item in result]
 
 
-def _embed_with_pinecone(model: str, api_key: str | None, texts: list[str]) -> list[list[float]]:
-    from pinecone import Pinecone
-
-    resolved_key = api_key or current_app.config['PINECONE_API_KEY']
+def _embed_with_pinecone(model: str, api_key: str | None, texts: list[str], input_type: str) -> list[list[float]]:
+    resolved_key = api_key or settings()['PINECONE_API_KEY']
     if not resolved_key:
         raise ValueError('Pinecone API key is required for Pinecone-hosted embeddings.')
-
-    client = Pinecone(api_key=resolved_key)
-    response = client.inference.embed(
-        model=model,
-        inputs=texts,
-        parameters={'input_type': 'passage', 'truncate': 'END'},
+    response = _http().post(
+        'https://api.pinecone.io/embed',
+        headers={'Api-Key': resolved_key, 'X-Pinecone-Api-Version': '2025-10'},
+        json={'model': model, 'inputs': [{'text': text} for text in texts],
+              'parameters': {'input_type': input_type, 'truncate': 'END'}},
+        timeout=_timeout(),
+        allow_redirects=False,
     )
-    vectors = []
-    for item in getattr(response, 'data', []):
-        values = getattr(item, 'values', None)
-        if values is None and isinstance(item, dict):
-            values = item.get('values', [])
-        vectors.append(_normalize_embedding(values or []))
-    return vectors
+    if response.status_code != 200:
+        response.raise_for_status()
+        raise ValueError('Unexpected Pinecone embedding response.')
+    data = response.json()
+    tokens = (data.get('usage') or {}).get('total_tokens')
+    if type(tokens) is int:
+        log.info('embedding_usage provider=pinecone input_tokens=%d', tokens)
+    return [_normalize_embedding(item['values']) for item in data.get('data', [])]
 
 
-def embed_texts(provider: str, model: str, api_key: str | None, texts: list[str]) -> list[list[float]]:
+@lru_cache(maxsize=2)
+def _fastembed_model(model: str, cache_dir: str):
+    _reject_local_provider_on_vercel('FastEmbed')
+    try:
+        from fastembed import TextEmbedding
+    except ImportError as exc:
+        raise ValueError('Install requirements-local.txt to use FastEmbed.') from exc
+    return TextEmbedding(model_name=model, cache_dir=cache_dir, threads=2)
+
+
+def embed_texts(provider: str, model: str, api_key: str | None, texts: list[str],
+                *, attempts: int = 3, input_type: str = 'passage') -> list[list[float]]:
     if not texts:
         return []
 
     provider_name = (provider or '').strip().lower()
     model_name = model.strip()
 
+    if provider_name == 'fastembed':
+        encoder = _fastembed_model(model_name, settings()['FASTEMBED_CACHE_DIR'])
+        result = encoder.query_embed(texts) if input_type == 'query' else encoder.passage_embed(texts)
+        return [_normalize_embedding(item) for item in result]
     if provider_name == 'ollama':
         return _embed_with_ollama(model_name, texts)
     if provider_name in {'gemini', 'google', 'google-gemini'}:
-        return _embed_with_gemini(model_name, api_key or current_app.config.get('GEMINI_API_KEY', current_app.config.get('GOOGLE_API_KEY')), texts)
+        return _embed_with_gemini(model_name, api_key or settings().get('GEMINI_API_KEY', settings().get('GOOGLE_API_KEY')), texts, attempts)
     if provider_name in {'huggingface', 'hf'}:
-        return _embed_with_huggingface(model_name, api_key or current_app.config['HUGGINGFACE_API_KEY'], texts)
+        return _embed_with_huggingface(model_name, api_key or settings()['HUGGINGFACE_API_KEY'], texts)
     if provider_name in {'sentence-transformers', 'local'}:
         return _embed_with_sentence_transformers(model_name, texts)
     if provider_name == 'pinecone':
-        return _embed_with_pinecone(model_name, api_key, texts)
+        return _embed_with_pinecone(model_name, api_key, texts, input_type)
 
     raise ValueError(f'Unsupported embedding provider: {provider}')

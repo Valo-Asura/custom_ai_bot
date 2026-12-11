@@ -1,6 +1,6 @@
 from typing import Any
 
-from flask import current_app
+from runtime import settings
 
 from database.db import get_db
 
@@ -13,11 +13,11 @@ def get_provider_config(user_id: int) -> dict[str, Any]:
         return dict(row)
     return {
         'user_id': user_id,
-        'chat_provider': current_app.config['DEFAULT_CHAT_PROVIDER'],
-        'chat_model': current_app.config['DEFAULT_CHAT_MODEL'],
+        'chat_provider': settings()['DEFAULT_CHAT_PROVIDER'],
+        'chat_model': settings()['DEFAULT_CHAT_MODEL'],
         'chat_api_key': '',
-        'embedding_provider': current_app.config['DEFAULT_EMBEDDING_PROVIDER'],
-        'embedding_model': current_app.config['DEFAULT_EMBEDDING_MODEL'],
+        'embedding_provider': settings()['DEFAULT_EMBEDDING_PROVIDER'],
+        'embedding_model': settings()['DEFAULT_EMBEDDING_MODEL'],
         'embedding_api_key': '',
         'created_at': None,
         'updated_at': None,

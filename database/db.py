@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from flask import current_app, g
+from config import BASE_DIR
+from runtime import operation, operation_state, settings
 from werkzeug.security import generate_password_hash
 
 try:
     from pymongo import ASCENDING, MongoClient, ReturnDocument
+    from pymongo.errors import DuplicateKeyError
 except ImportError:  # pragma: no cover - optional dependency for local SQLite-only runs
     ASCENDING = 1
     MongoClient = None
     ReturnDocument = None
+    DuplicateKeyError = sqlite3.IntegrityError
 
 _mongo_client: MongoClient | None = None
 _mongo_unavailable_reason: str | None = None
@@ -47,6 +51,12 @@ class MongoCursor:
 
     def fetchall(self) -> list[dict[str, Any]]:
         return list(self._rows)
+
+
+_document_projection = {
+    '_id': 0, 'id': 1, 'user_id': 1, 'original_filename': 1, 'stored_filename': 1,
+    'file_type': 1, 'pinecone_namespace': 1, 'chunk_count': 1, 'uploaded_at': 1,
+}
 
 
 class MongoDatabase:
@@ -83,6 +93,7 @@ class MongoDatabase:
         self._collection('bot_profiles').delete_many({'user_id': user_id})
         self._collection('provider_configs').delete_many({'user_id': user_id})
         self._collection('uploaded_documents').delete_many({'user_id': user_id})
+        self._collection('ingestion_rate_limits').delete_one({'_id': user_id})
         self._collection('chat_messages').delete_many({'user_id': user_id})
         self._collection('users').delete_one({'id': user_id, 'role': {'$ne': 'admin'}})
 
@@ -257,7 +268,7 @@ class MongoDatabase:
         if normalized == 'SELECT * FROM uploaded_documents WHERE user_id = ? ORDER BY uploaded_at DESC, id DESC':
             rows = list(
                 self._collection('uploaded_documents')
-                .find({'user_id': int(params[0])}, {'_id': 0})
+                .find({'user_id': int(params[0])}, _document_projection)
                 .sort([('uploaded_at', -1), ('id', -1)])
             )
             return MongoCursor(rows)
@@ -268,14 +279,14 @@ class MongoDatabase:
                 for item in self._collection('users').find({}, {'_id': 0, 'id': 1, 'email': 1})
             }
             rows: list[dict[str, Any]] = []
-            for document in self._collection('uploaded_documents').find({}, {'_id': 0}).sort([('uploaded_at', -1), ('id', -1)]):
+            for document in self._collection('uploaded_documents').find({}, _document_projection).sort([('uploaded_at', -1), ('id', -1)]):
                 item = dict(document)
                 item['email'] = user_by_id.get(int(document['user_id']), '')
                 rows.append(item)
             return MongoCursor(rows)
 
         if normalized == 'SELECT * FROM uploaded_documents WHERE id = ?':
-            row = self._collection('uploaded_documents').find_one({'id': int(params[0])}, {'_id': 0})
+            row = self._collection('uploaded_documents').find_one({'id': int(params[0])}, _document_projection)
             return MongoCursor([row] if row else [])
 
         if normalized == 'INSERT INTO uploaded_documents ( user_id, original_filename, stored_filename, file_type, pinecone_namespace, chunk_count ) VALUES (?, ?, ?, ?, ?, 0)':
@@ -339,13 +350,13 @@ class MongoDatabase:
 
 
 def _using_mongodb() -> bool:
-    return bool(current_app.config.get('MONGODB_URI'))
+    return bool(settings().get('MONGODB_URI'))
 
 
 def _ensure_sqlite_supported() -> None:
     if _using_mongodb():
         return
-    database_url = current_app.config.get('DATABASE_URL')
+    database_url = settings().get('DATABASE_URL')
     if database_url and not database_url.startswith('sqlite'):
         raise RuntimeError(
             'DATABASE_URL is reserved as a deployment adapter placeholder. '
@@ -355,7 +366,7 @@ def _ensure_sqlite_supported() -> None:
 
 
 def _database_path() -> Path:
-    configured = current_app.config['DATABASE_PATH']
+    configured = settings()['DATABASE_PATH']
     if isinstance(configured, Path):
         return configured
     return Path(configured)
@@ -367,10 +378,10 @@ def _get_mongo_client() -> MongoClient:
         raise RuntimeError('pymongo is not installed. Add it to requirements before using MongoDB.')
     if _mongo_client is None:
         _mongo_client = MongoClient(
-            current_app.config['MONGODB_URI'],
-            serverSelectionTimeoutMS=current_app.config['MONGO_SERVER_SELECTION_TIMEOUT_MS'],
-            connectTimeoutMS=current_app.config['MONGO_CONNECT_TIMEOUT_MS'],
-            socketTimeoutMS=current_app.config['MONGO_SOCKET_TIMEOUT_MS'],
+            settings()['MONGODB_URI'],
+            serverSelectionTimeoutMS=settings()['MONGO_SERVER_SELECTION_TIMEOUT_MS'],
+            connectTimeoutMS=settings()['MONGO_CONNECT_TIMEOUT_MS'],
+            socketTimeoutMS=settings()['MONGO_SOCKET_TIMEOUT_MS'],
             connect=False,
         )
     return _mongo_client
@@ -378,7 +389,7 @@ def _get_mongo_client() -> MongoClient:
 
 def _get_mongo_db() -> MongoDatabase:
     client = _get_mongo_client()
-    db_name = current_app.config['MONGODB_DB_NAME']
+    db_name = settings()['MONGODB_DB_NAME']
     return MongoDatabase(client[db_name])
 
 
@@ -386,7 +397,7 @@ def _sqlite_connection() -> sqlite3.Connection:
     _ensure_sqlite_supported()
     database_path = _database_path()
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database_path)
+    connection = sqlite3.connect(database_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA foreign_keys = ON;')
     _init_sqlite_connection(connection)
@@ -394,21 +405,22 @@ def _sqlite_connection() -> sqlite3.Connection:
 
 
 def _init_sqlite_connection(connection: sqlite3.Connection) -> None:
-    schema_path = Path(current_app.root_path) / 'database' / 'schema.sql'
+    schema_path = BASE_DIR / 'database' / 'schema.sql'
     connection.executescript(schema_path.read_text(encoding='utf-8'))
 
-    admin_email = current_app.config['ADMIN_EMAIL'].strip().lower()
+    admin_email = settings()['ADMIN_EMAIL'].strip().lower()
     existing_admin = connection.execute('SELECT id FROM users WHERE email = ?', (admin_email,)).fetchone()
     if not existing_admin:
         connection.execute(
-            'INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)',
-            (admin_email, generate_password_hash(current_app.config['ADMIN_PASSWORD']), 'admin'),
+            'INSERT OR IGNORE INTO users (email, password_hash, role) VALUES (?, ?, ?)',
+            (admin_email, generate_password_hash(settings()['ADMIN_PASSWORD']), 'admin'),
         )
     connection.commit()
 
 
 def get_db() -> Any:
-    if 'db' not in g:
+    state = operation_state()
+    if 'db' not in state:
         if _using_mongodb():
             global _mongo_unavailable_reason, _mongo_verified
             try:
@@ -417,29 +429,42 @@ def get_db() -> Any:
                     _get_mongo_client().admin.command('ping')
                     _mongo_verified = True
                 _mongo_unavailable_reason = None
-                g.db = mongo_db
+                state['db'] = mongo_db
             except Exception as exc:
+                if settings().get('N8N_ENABLED'):
+                    # The durable queue and session identities must share one database.
+                    _mongo_unavailable_reason = 'connection unavailable'
+                    raise RuntimeError('The ingestion database is unavailable.') from None
                 _mongo_unavailable_reason = str(exc)
-                g.db = _sqlite_connection()
+                state['db'] = _sqlite_connection()
         else:
-            g.db = _sqlite_connection()
-    return g.db
+            state['db'] = _sqlite_connection()
+    return state['db']
 
 
 def close_db(_: Any = None) -> None:
-    connection = g.pop('db', None)
+    connection = operation_state().pop('db', None)
     if connection is not None and hasattr(connection, 'close'):
         connection.close()
 
 
-def _init_mongo_indexes() -> None:
+@contextmanager
+def database_scope(config: dict[str, Any]):
+    with operation(config):
+        try:
+            yield
+        finally:
+            close_db()
+
+
+def _init_mongo_indexes(adapter: MongoDatabase) -> None:
     global _mongo_indexes_ready
-    if not current_app.config['MONGO_AUTO_CREATE_INDEXES']:
+    if not settings()['MONGO_AUTO_CREATE_INDEXES']:
         _mongo_indexes_ready = True
         return
     if _mongo_indexes_ready:
         return
-    db = _get_mongo_db()._db
+    db = adapter._db
     db['users'].create_index([('id', ASCENDING)], unique=True)
     db['users'].create_index([('email', ASCENDING)], unique=True)
     db['bot_profiles'].create_index([('id', ASCENDING)], unique=True)
@@ -456,11 +481,14 @@ def _init_mongo_indexes() -> None:
 def init_db() -> None:
     db = get_db()
     if isinstance(db, MongoDatabase):
-        _init_mongo_indexes()
+        if settings().get('N8N_ENABLED'):
+            from database.ingestion_store import ensure_mongo_indexes
+            ensure_mongo_indexes(db)
+        _init_mongo_indexes(db)
         ensure_default_admin()
         return
 
-    schema_path = Path(current_app.root_path) / 'database' / 'schema.sql'
+    schema_path = BASE_DIR / 'database' / 'schema.sql'
     db.executescript(schema_path.read_text(encoding='utf-8'))
     db.commit()
     ensure_default_admin()
@@ -468,19 +496,23 @@ def init_db() -> None:
 
 def ensure_default_admin() -> None:
     db = get_db()
-    admin_email = current_app.config['ADMIN_EMAIL'].strip().lower()
-    admin_password = current_app.config['ADMIN_PASSWORD']
+    admin_email = settings()['ADMIN_EMAIL'].strip().lower()
+    admin_password = settings()['ADMIN_PASSWORD']
 
     existing_admin = db.execute('SELECT id FROM users WHERE email = ?', (admin_email,)).fetchone()
     if existing_admin:
         return
 
     password_hash = generate_password_hash(admin_password)
-    db.execute(
-        'INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)',
-        (admin_email, password_hash, 'admin'),
-    )
-    db.commit()
+    try:
+        db.execute(
+            'INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)',
+            (admin_email, password_hash, 'admin'),
+        )
+        db.commit()
+    except DuplicateKeyError:
+        if not db.execute('SELECT id FROM users WHERE email = ?', (admin_email,)).fetchone():
+            raise
 
 
 def database_health(check_remote: bool = False) -> dict[str, str]:

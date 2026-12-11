@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import BinaryIO
 from typing import Any
 from uuid import uuid4
 
-from flask import current_app
-from werkzeug.datastructures import FileStorage
-from werkzeug.utils import secure_filename
+from runtime import settings
+from starlette.datastructures import UploadFile
 
 from database.db import get_db
 from services.chunking_service import split_text
@@ -15,36 +15,43 @@ from services.pinecone_service import delete_document_vectors, upsert_vectors
 
 
 def allowed_file(filename: str) -> bool:
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in current_app.config['ALLOWED_EXTENSIONS']
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in settings()['ALLOWED_EXTENSIONS']
 
 
 def _upload_path() -> Path:
-    upload_folder = current_app.config['UPLOAD_FOLDER']
+    upload_folder = settings()['UPLOAD_FOLDER']
     path = upload_folder if isinstance(upload_folder, Path) else Path(upload_folder)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def _extract_pdf_text(file_path: Path) -> str:
-    from PyPDF2 import PdfReader
-    reader = PdfReader(str(file_path))
-    return '\n'.join((page.extract_text() or '') for page in reader.pages)
-
-
-def _extract_docx_text(file_path: Path) -> str:
-    from docx import Document
-    document = Document(str(file_path))
-    return '\n'.join(paragraph.text for paragraph in document.paragraphs)
+def extract_stream(stream: BinaryIO, file_type: str) -> str:
+    if file_type == 'txt':
+        return stream.read().decode('utf-8-sig')
+    if file_type == 'pdf':
+        from pypdf import PdfReader
+        reader = PdfReader(stream)
+        if reader.is_encrypted or len(reader.pages) > 1500:
+            raise ValueError('Choose an unencrypted PDF with at most 1500 pages.')
+        texts = []
+        total = 0
+        for page in reader.pages:
+            value = page.extract_text() or ''
+            total += len(value)
+            if total > 8_000_000:
+                raise ValueError('Extracted PDF text exceeds the ingestion limit.')
+            texts.append(value)
+        return '\n'.join(texts)
+    if file_type == 'docx':
+        from docx import Document
+        doc = Document(stream)
+        return '\n'.join(paragraph.text for paragraph in doc.paragraphs)
+    raise ValueError('Unsupported file type.')
 
 
 def extract_text(file_path: Path, file_type: str) -> str:
-    if file_type == 'txt':
-        return file_path.read_text(encoding='utf-8', errors='ignore')
-    if file_type == 'pdf':
-        return _extract_pdf_text(file_path)
-    if file_type == 'docx':
-        return _extract_docx_text(file_path)
-    raise ValueError(f'Unsupported file type: {file_type}')
+    with file_path.open('rb') as stream:
+        return extract_stream(stream, file_type)
 
 
 def list_user_documents(user_id: int) -> list[dict[str, Any]]:
@@ -114,60 +121,51 @@ def delete_document_record(document_id: int) -> None:
 
 
 def _remove_local_file(stored_filename: str) -> None:
+    if not stored_filename or stored_filename != Path(stored_filename).name:
+        return
     file_path = _upload_path() / stored_filename
-    if file_path.exists():
-        file_path.unlink()
+    file_path.unlink(missing_ok=True)
 
 
 def delete_document_assets(document: dict[str, Any]) -> None:
-    delete_document_vectors(int(document['user_id']), int(document['id']))
+    from database.ingestion_store import begin_delete, list_jobs
+    user_id, document_id = int(document['user_id']), int(document['id'])
+    if not begin_delete(document_id, user_id):
+        raise ValueError('This document is processing. Try deleting it again after processing finishes.')
+    job = next((item for item in list_jobs(user_id) if item['document_id'] == document_id), None)
+    if job is None or job['started_at'] is not None:
+        delete_document_vectors(user_id, document_id, namespace=document['pinecone_namespace'])
     _remove_local_file(str(document['stored_filename']))
-    delete_document_record(int(document['id']))
+    delete_document_record(document_id)
 
 
-def ingest_document(user_id: int, uploaded_file: FileStorage, provider_config: dict[str, Any]) -> dict[str, Any]:
-    filename = uploaded_file.filename or ''
-    if not filename:
-        raise ValueError('Please choose a file to upload.')
-    if not allowed_file(filename):
-        raise ValueError('Only PDF, TXT, and DOCX files are allowed.')
-
-    safe_name = secure_filename(filename)
-    if not safe_name:
-        raise ValueError('Unable to safely store that filename.')
-
+def ingest_document(user_id: int, uploaded_file: UploadFile, provider_config: dict[str, Any]) -> dict[str, Any]:
+    from services.ingestion_processing import read_upload
+    safe_name, _, content, _ = read_upload(uploaded_file)
     extension = safe_name.rsplit('.', 1)[1].lower()
     stored_filename = f'{uuid4().hex}.{extension}'
     file_path = _upload_path() / stored_filename
-
-    # SECURITY:FILE_UPLOAD - validate extension and secure filename before saving.
-    # SECURITY: File upload validation prevents unsafe file types and path traversal.
-    uploaded_file.save(file_path)
-
-    text = extract_text(file_path, extension).strip()
-    if not text:
-        _remove_local_file(stored_filename)
-        raise ValueError('The uploaded file did not contain readable text.')
-
-    chunks = split_text(text)
-    if not chunks:
-        _remove_local_file(stored_filename)
-        raise ValueError('Unable to generate chunks from the uploaded document.')
-
-    namespace = f'user_{user_id}'
-    document_id = create_document_record(user_id, safe_name, stored_filename, extension, namespace)
-
+    document_id = None
     try:
+        file_path.write_bytes(content)
+        text = extract_text(file_path, extension).strip()
+        chunks = split_text(text) if text else []
+        if not chunks:
+            raise ValueError('The uploaded file did not contain readable text.')
+        from services.pinecone_service import model_namespace
+        namespace = model_namespace(user_id, provider_config['embedding_provider'], provider_config['embedding_model'])
+        document_id = create_document_record(user_id, safe_name, stored_filename, extension, namespace)
         embeddings = embed_texts(
             provider=str(provider_config['embedding_provider']),
             model=str(provider_config['embedding_model']),
             api_key=str(provider_config.get('embedding_api_key') or '').strip() or None,
             texts=chunks,
         )
-        upsert_vectors(user_id, document_id, safe_name, chunks, embeddings)
+        upsert_vectors(user_id, document_id, safe_name, chunks, embeddings, namespace=namespace)
         update_chunk_count(document_id, len(chunks))
     except Exception:
-        delete_document_record(document_id)
+        if document_id is not None:
+            delete_document_record(document_id)
         _remove_local_file(stored_filename)
         raise
 

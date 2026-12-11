@@ -1,17 +1,56 @@
-from __future__ import annotations
+from fastapi import Request
+from starlette.datastructures import FormData
+from starlette.responses import RedirectResponse
+from starlette.templating import Jinja2Templates
 
-from flask import render_template
-
+from config import BASE_DIR
+from runtime import settings
 from services.auth_service import get_current_user
 
+templates = Jinja2Templates(directory=BASE_DIR / 'templates')
 
-def render_react_page(page: str, title: str, **props: object) -> str:
-    """Render the React application shell with page-specific server data."""
-    user = get_current_user()
-    return render_template(
-        'react_page.html',
-        react_page=page,
-        react_props=props,
-        react_user={'role': user['role']} if user else None,
-        page_title=title,
+
+def redirect(location: str) -> RedirectResponse:
+    return RedirectResponse(location, status_code=302)
+
+
+async def form_fields(request: Request):
+    async with request.form(max_files=2, max_fields=10, max_part_size=64 * 1024) as form:
+        yield form
+
+
+def is_json(request: Request) -> bool:
+    mime = request.headers.get('content-type', '').partition(';')[0].lower()
+    return mime == 'application/json' or mime.endswith('+json')
+
+
+async def json_object(request: Request) -> dict | None:
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+async def chat_payload(request: Request):
+    if is_json(request):
+        yield await json_object(request) or {}
+    else:
+        async with request.form(max_files=0, max_fields=10, max_part_size=64 * 1024) as form:
+            yield form
+
+
+def render_react_page(request: Request, page: str, title: str, **props: object):
+    user = get_current_user(request)
+    return templates.TemplateResponse(
+        request=request,
+        name='react_page.html',
+        context={
+            'page_title': title,
+            'react_page': page,
+            'react_props': props,
+            'react_user': {'role': user['role']} if user else None,
+            'flashes': request.session.pop('_flashes', []),
+            'is_vercel': settings()['IS_VERCEL'],
+        },
     )

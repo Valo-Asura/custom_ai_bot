@@ -1,9 +1,13 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 import requests
+from fastapi.testclient import TestClient
 
 from app import create_app
 from config import Config
+from database.db import database_scope, init_db
 from services.llm_service import (
     _clean_api_key,
     _extract_error_detail,
@@ -20,17 +24,21 @@ from services.provider_service import (
 
 class TestGroqAndProviders(unittest.TestCase):
     def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+
         class TestConfig(Config):
             TESTING = True
             SECRET_KEY = 'test-secret'
             GROQ_API_KEY = ''
+            N8N_ENABLED = False
+            VECTOR_BACKEND = 'pinecone'
+            MONGODB_URI = ''
+            DATABASE_PATH = root / 'test.db'
+            UPLOAD_FOLDER = root / 'uploads'
 
         self.app = create_app(TestConfig)
-        self.ctx = self.app.app_context()
-        self.ctx.push()
-
-    def tearDown(self):
-        self.ctx.pop()
+        self.enterContext(database_scope(self.app.state.settings))
+        init_db()
 
     def test_clean_api_key(self):
         self.assertEqual(_clean_api_key(None), '')
@@ -101,8 +109,8 @@ class TestGroqAndProviders(unittest.TestCase):
 
     def test_no_env_key_on_production(self):
         # Set IS_VERCEL to True and a server-side GROQ_API_KEY
-        self.app.config['IS_VERCEL'] = True
-        self.app.config['GROQ_API_KEY'] = 'gsk_server_secret'
+        self.app.state.settings['IS_VERCEL'] = True
+        self.app.state.settings['GROQ_API_KEY'] = 'gsk_server_secret'
 
         # When user provides no api_key, it must NOT use GROQ_API_KEY on Vercel
         with self.assertRaises(ValueError) as ctx:
@@ -117,7 +125,7 @@ class TestGroqAndProviders(unittest.TestCase):
         self.assertNotIn('gsk_server_secret', str(ctx.exception))
         self.assertNotIn('.env', str(ctx.exception))
 
-        self.app.config['IS_VERCEL'] = False
+        self.app.state.settings['IS_VERCEL'] = False
 
     @patch('requests.post')
     def test_groq_chat_success(self, mock_post):
@@ -181,7 +189,7 @@ class TestGroqAndProviders(unittest.TestCase):
         self.assertEqual(cfg_after['chat_api_key'], '')
 
     def test_providers_test_route_unauthenticated(self):
-        client = self.app.test_client()
+        client = TestClient(self.app, follow_redirects=False)
         resp = client.post('/providers/test', json={
             'chat_provider': 'groq',
             'chat_model': 'llama-3.3-70b-versatile',

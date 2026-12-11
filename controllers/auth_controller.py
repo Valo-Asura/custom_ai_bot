@@ -1,53 +1,51 @@
-from __future__ import annotations
+from fastapi import APIRouter, Depends, Request
+from starlette.datastructures import FormData
 
-from flask import Flask, flash, redirect, request, url_for
+from controllers.view_helpers import form_fields, redirect, render_react_page
+from services.auth_service import authenticate_user, flash, register_user, require_user, start_session_data
 
-from services.auth_service import authenticate_user, login_required, logout_user, register_user, start_session
-from controllers.view_helpers import render_react_page
+router = APIRouter()
 
 
-def register_routes(app: Flask) -> None:
-    @app.route('/login', methods=['GET', 'POST'])
-    def login() -> str:
-        if request.method == 'POST':
-            email = request.form.get('email', '').strip().lower()
-            password = request.form.get('password', '')
-            user = authenticate_user(email, password)
-            if not user:
-                flash('Invalid credentials.', 'error')
-                return render_react_page('login', 'Login | RAG Bot Builder')
-            start_session(user)
-            flash('Logged in successfully.', 'success')
-            return redirect(url_for('dashboard'))
-        return render_react_page('login', 'Login | RAG Bot Builder')
+@router.get('/login')
+@router.post('/login')
+def login(request: Request, form: FormData = Depends(form_fields)):
+    if request.method == 'POST':
+        email = str(form.get('email', '')).strip().lower()
+        password = str(form.get('password', ''))
+        user = authenticate_user(email, password)
+        if user is None:
+            flash(request, 'Invalid credentials.', 'error')
+        else:
+            start_session_data(request.session, user)
+            flash(request, 'Logged in successfully.', 'success')
+            return redirect('/dashboard')
+    return render_react_page(request, 'login', 'Login | RAG Bot Builder')
 
-    @app.route('/signup', methods=['GET', 'POST'])
-    def signup() -> str:
-        if request.method == 'POST':
-            email = request.form.get('email', '').strip().lower()
-            password = request.form.get('password', '')
-            confirm_password = request.form.get('confirm_password', '')
 
-            if not email or not password:
-                flash('Email and password are required.', 'error')
-                return render_react_page('signup', 'Sign Up | RAG Bot Builder')
-            if password != confirm_password:
-                flash('Passwords do not match.', 'error')
-                return render_react_page('signup', 'Sign Up | RAG Bot Builder')
-
+@router.get('/signup')
+@router.post('/signup')
+def signup(request: Request, form: FormData = Depends(form_fields)):
+    if request.method == 'POST':
+        email = str(form.get('email', '')).strip().lower()
+        password = str(form.get('password', ''))
+        confirm = str(form.get('confirm_password', ''))
+        if not email or not password:
+            flash(request, 'Email and password are required.', 'error')
+        elif password != confirm:
+            flash(request, 'Passwords do not match.', 'error')
+        else:
             try:
                 register_user(email, password)
             except ValueError as exc:
-                flash(str(exc), 'error')
-                return render_react_page('signup', 'Sign Up | RAG Bot Builder')
+                flash(request, str(exc), 'error')
+            else:
+                flash(request, 'Signup complete. You can log in now.', 'success')
+                return redirect('/login')
+    return render_react_page(request, 'signup', 'Sign Up | RAG Bot Builder')
 
-            flash('Signup complete. You can log in now.', 'success')
-            return redirect(url_for('login'))
-        return render_react_page('signup', 'Sign Up | RAG Bot Builder')
 
-    @app.route('/logout')
-    @login_required
-    def logout() -> str:
-        logout_user()
-        flash('Logged out.', 'success')
-        return redirect(url_for('login'))
+@router.get('/logout', dependencies=[Depends(require_user)])
+def logout(request: Request):
+    request.session.clear()
+    return redirect('/login')
