@@ -111,27 +111,12 @@ def measure(args):
 
 
 def run_local_worker(response, app, client):
-    from database.db import database_scope
     from services.ingestion_worker import process_once
-    from services.ingestion_protocol import webhook_payload
-    from database import ingestion_store as store
     assert response.status_code == 202, response.text
-    headers = {'X-Ingestion-Key': app.state.settings['N8N_INTERNAL_SECRET']}
     job_id = response.json()['job']['job_id']
-    with database_scope(app.state.settings):
-        job = store.reserve_delivery(2, 60)
-        envelope = dict(webhook_payload(job), execution_id='local-benchmark')
-    base = '/api/internal/ingestion'
-    claim = client.post(base + '/claim', json=envelope, headers=headers)
-    assert claim.json()['claimed'], claim.status_code
-    token = claim.json()['lease_token']
-    response = client.post(base + '/process', json={'job_id': job_id, 'lease_token': token}, headers=headers)
-    assert response.status_code == 202
     assert asyncio.run(process_once(app))
-    status = client.get(f'{base}/jobs/{job_id}', headers={**headers, 'X-Ingestion-Lease': token})
-    assert status.json()['state'] == 'result', status.json()
-    response = client.post(base + '/callback', json=status.json()['callback'], headers=headers)
-    assert response.status_code == 200 and status.json()['callback']['outcome'] == 'READY'
+    status = client.get(f'/api/documents/jobs/{job_id}')
+    assert status.json()['job']['status'] == 'READY', status.json()
 
 
 def main():
@@ -151,10 +136,9 @@ def main():
                 run_dir = Path(tmp) / f'{variant}-{i}'
                 run_dir.mkdir()
                 env = dict(os.environ, DATABASE_PATH=str(run_dir / 'db'), UPLOAD_FOLDER=str(run_dir / 'uploads'),
-                           MONGODB_URI='', DATABASE_URL='', VERCEL='', N8N_ENABLED=str(variant == 'worker'), N8N_TRANSPORT='callback',
+                           MONGODB_URI='', DATABASE_URL='', VERCEL='', BACKGROUND_INGESTION=str(variant == 'worker'),
                            APP_SECRET_KEY='b' * 40, ADMIN_EMAIL='benchmark@example.test', ADMIN_PASSWORD='benchmark-password',
-                           VECTOR_BACKEND='pinecone', N8N_INTERNAL_SECRET='i' * 40, N8N_WEBHOOK_URL='http://127.0.0.1:5678/webhook/local',
-                           N8N_WEBHOOK_SECRET='w' * 40, N8N_CALLBACK_SECRET='c' * 40)
+                           VECTOR_BACKEND='pinecone')
                 out = subprocess.check_output([sys.executable, __file__, '--variant', variant,
                                                '--paragraphs', str(args.paragraphs), '--delay-ms', str(args.delay_ms)], env=env)
                 runs.append(json.loads(out))

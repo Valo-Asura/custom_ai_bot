@@ -33,7 +33,7 @@ class RuntimeMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope['path']
-        limit = 4096 if path.startswith('/api/internal/ingestion/') else self.config['MAX_CONTENT_LENGTH']
+        limit = self.config['MAX_CONTENT_LENGTH']
         size = 0
 
         async def receive_limited():
@@ -74,9 +74,9 @@ def create_app(config_object: type[Config] = Config) -> FastAPI:
         raise ValueError('The SQLite vector index requires the local SQLite database on a persistent host.')
     Path(config['UPLOAD_FOLDER']).mkdir(parents=True, exist_ok=True)
     config['MAX_CONTENT_LENGTH'] = config['MAX_CONTENT_LENGTH_MB'] * 1024 * 1024
-    if config['N8N_ENABLED']:
+    if config['BACKGROUND_INGESTION']:
         config['MAX_CONTENT_LENGTH'] += 64 * 1024
-    if config['N8N_ENABLED'] or config['CHAT_STREAM_ENABLED']:
+    if config['BACKGROUND_INGESTION'] or config['CHAT_STREAM_ENABLED']:
         logging.getLogger('rag').setLevel(logging.INFO)
         for name in ('services.ingestion_processing', 'services.embedding_service', 'services.rag_service'):
             logging.getLogger(name).setLevel(logging.INFO)

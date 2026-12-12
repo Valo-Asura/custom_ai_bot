@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import LoadingWheel from '../components/LoadingWheel';
 import { MODEL_OPTIONS, DEPRECATED_MODELS } from '../lib/providerModels';
 import KeyClearOption from '../components/KeyClearOption';
 
@@ -64,7 +65,7 @@ export default function ProvidersPage({ providers, chat_providers: chatProviders
           {providers.has_embedding_api_key && <KeyClearOption name="clear_embedding_key" label="Clear saved API key" />}
           <div className="form-footer-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
             <span className="muted inline-note">💡 Chunking uses LangChain `RecursiveCharacterTextSplitter`, not the selected model provider.</span>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><button type="button" id="test-provider-btn" className="btn-secondary" style={{ padding: '10px 16px' }} onClick={testConnection} disabled={testing}>{testing ? 'Testing...' : 'Test Chat Connection'}</button><button type="submit">Save Provider Settings</button></div>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><button type="button" id="test-provider-btn" className="btn-secondary" style={{ padding: '10px 16px' }} onClick={testConnection} disabled={testing}>{testing ? <><LoadingWheel />Testing…</> : 'Test Chat Connection'}</button><button type="submit">Save Provider Settings</button></div>
           </div>
           {testResult && <div id="test-result-box" role="status" style={{ marginTop: 14, padding: '12px 16px', borderRadius: 'var(--r-sm)', border: '2px solid', fontSize: '0.9rem', backgroundColor: resultColors[testResult.kind].background, borderColor: resultColors[testResult.kind].border, color: resultColors[testResult.kind].color }}>{testResult.text}</div>}
         </form>

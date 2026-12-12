@@ -1,6 +1,6 @@
 """Durable, compare-and-swap ingestion jobs for SQLite and MongoDB.
 
-With MongoDB the workflow and original bytes live in the uploaded document.
+With MongoDB the job and original bytes live in the uploaded document.
 This keeps admission and publication atomic on standalone MongoDB as well as Atlas.
 With SQLite the same guarantees come from transactions and cascading foreign keys.
 """
@@ -55,7 +55,7 @@ def create_job(user_id: int, filename: str, file_type: str, mime_type: str, cont
     job = dict(job_id=job_id, user_id=user_id, bot_id=user_id, filename=filename,
                file_type=file_type, mime_type=mime_type, sha256=digest, size_bytes=len(content),
                pinecone_namespace=namespace, request_id=str(uuid4()), embedding_provider=embedding_provider,
-               embedding_model=embedding_model, status='QUEUED', phase='OUTBOX', revision=0,
+               embedding_model=embedding_model, status='QUEUED', phase='SCHEDULED', revision=0,
                attempt_count=0, delivery_attempts=0, execution_id=None, worker_token=None,
                lease_until=0, result_status=None, result_chunks=0, chunk_count=0, error_code=None,
                error_message=None, created_at=now, updated_at=now, started_at=None, completed_at=None)
@@ -175,49 +175,12 @@ def _delay(attempts: int) -> float:
     return min(300, 2 ** min(8, max(0, attempts - 1)))
 
 
-def reserve_delivery(max_attempts: int, lease_seconds: float) -> Job | None:
-    now = time.time()
-    for job in _candidates(('OUTBOX',), now):
-        if job['delivery_attempts'] >= max_attempts:
-            _fail_timeout(job)
-            continue
-        updated = _change(job, phase='DISPATCHED', lease_until=now + lease_seconds,
-                          delivery_attempts=job['delivery_attempts'] + 1)
-        if updated:
-            return updated
-    return None
-
-
-def claim(job_id: str, execution_id: str, lease_seconds: float, *,
-          request_id: str | None = None) -> Job | None:
-    job = get_job(job_id)
-    if not job or not execution_id or (request_id is not None and job['request_id'] != request_id):
-        return None
-    if job['phase'] != 'DISPATCHED':
-        if job['execution_id'] == execution_id and job['phase'] in ('CLAIMED', 'SCHEDULED', 'RUNNING', 'RESULT', 'DONE'):
-            if job['phase'] in ('DONE', 'SCHEDULED') or job['lease_until'] > time.time():
-                return job
-        return None
-    if job['lease_until'] <= time.time():
-        return None
-    return _change(job, before_expiry=True, phase='CLAIMED', attempt_count=job['attempt_count'] + 1,
-                   execution_id=execution_id, lease_until=time.time() + lease_seconds)
-
-
-def request_processing(job_id: str, execution_id: str) -> bool:
-    job = get_job(job_id)
-    if not job or not execution_id or job['execution_id'] != execution_id:
-        return False
-    if job['phase'] == 'CLAIMED' and job['lease_until'] > time.time():
-        return bool(_change(job, before_expiry=True, phase='SCHEDULED', lease_until=0))
-    return job['phase'] in ('DONE', 'SCHEDULED') or (
-        job['phase'] in ('RUNNING', 'RESULT') and job['lease_until'] > time.time())
-
-
 def take_work(lease_seconds: float) -> Job | None:
     now = time.time()
-    for job in _candidates(('SCHEDULED',), now):
+    # Accept queued records from the previous worker during upgrades.
+    for job in _candidates(('SCHEDULED', 'OUTBOX'), now):
         updated = _change(job, phase='RUNNING', status='EXTRACTING', worker_token=str(uuid4()),
+                          attempt_count=job['attempt_count'] + 1,
                           started_at=job['started_at'] or now, lease_until=now + lease_seconds)
         if updated:
             return updated
@@ -254,69 +217,40 @@ def stage(job_id: str, token: str, status: str, lease_seconds: float) -> bool:
 
 
 def _requeue(job: Job, delay: float, **extra: Any) -> Job | None:
-    return _change(job, phase='OUTBOX', status='QUEUED', execution_id=None, worker_token=None,
+    return _change(job, phase='SCHEDULED', status='QUEUED', execution_id=None, worker_token=None,
                    lease_until=time.time() + delay, result_status=None, result_chunks=0,
                    error_code=None, error_message=None, completed_at=None, **extra)
 
 
 def finish(job_id: str, token: str, chunk_count: int = 0, error_code: str | None = None,
            error_message: str | None = None, *, retryable: bool = False, max_attempts: int = 3,
-           lease_seconds: float = 60, retry_after: float = 0) -> bool:
+           retry_after: float = 0) -> bool:
     if not error_code and chunk_count < 1:
         raise ValueError('Indexed documents require one or more chunks.')
     def complete(job: Job):
-        if error_code and retryable and max(job['attempt_count'], job['delivery_attempts']) < max_attempts:
+        if error_code and retryable and job['attempt_count'] < max_attempts:
             return _requeue(job, max(_delay(job['attempt_count']), retry_after), before_expiry=True)
-        return _change(job, before_expiry=True, phase='RESULT', result_status='FAILED' if error_code else 'READY',
-                       result_chunks=0 if error_code else chunk_count, error_code=error_code,
-                       error_message=error_message, worker_token=None, lease_until=time.time() + lease_seconds)
+        outcome = 'FAILED' if error_code else 'READY'
+        count = 0 if error_code else chunk_count
+        return _change(job, before_expiry=True, phase='DONE', status=outcome, chunk_count=count,
+                       result_status=outcome, result_chunks=count, error_code=error_code,
+                       error_message=error_message, worker_token=None, lease_until=0, completed_at=time.time())
     return _worker_update(job_id, token, complete)
 
 
-def _publish(job: Job, *, before_expiry: bool = False) -> bool:
-    return bool(_change(job, before_expiry=before_expiry, phase='DONE', status=job['result_status'], chunk_count=job['result_chunks'],
-                        completed_at=time.time(), lease_until=0))
-
-
-def callback(job_id: str, execution_id: str, status: str) -> bool:
-    job = get_job(job_id)
-    if not job or not execution_id or job['execution_id'] != execution_id or status not in ('READY', 'FAILED'):
-        return False
-    if job['phase'] == 'RESULT' and job['result_status'] == status and job['lease_until'] > time.time():
-        if _publish(job, before_expiry=True):
-            return True
-        job = get_job(job_id)
-    return bool(job and job['execution_id'] == execution_id and job['phase'] == 'DONE' and job['status'] == status)
-
-
-def _fail_timeout(job: Job) -> Job | None:
-    return _change(job, phase='DONE', status='FAILED', result_status='FAILED',
-                   error_code='workflow_timeout', error_message='Processing timed out. Retry this document.',
-                   worker_token=None, lease_until=0, completed_at=time.time())
-
-
-def reserve_result_report(lease_seconds: float, min_age: float) -> Job | None:
-    now = time.time()
-    for job in _candidates(('RESULT',), now + lease_seconds):
-        if job['lease_until'] > now and job['updated_at'] <= now - min_age:
-            # Bump the revision and timestamp so other dispatchers cannot report
-            # the same result concurrently or spin on a failed delivery.
-            updated = _change(job, before_expiry=True)
-            if updated:
-                return updated
-    return None
-
-
-def recover(max_attempts: int, *, publish_results: bool = True) -> int:
-    now = time.time()
+def recover(max_attempts: int) -> int:
+    # Older installations can have a recorded result or an expired dispatch.
     recovered = 0
-    for job in _candidates(('DISPATCHED', 'CLAIMED', 'RUNNING', 'RESULT'), now):
-        if job['phase'] == 'RESULT':
-            changed = _publish(job) if publish_results else _fail_timeout(job)
-        elif max(job['attempt_count'], job['delivery_attempts']) >= max_attempts:
-            changed = _fail_timeout(job)
+    for job in _candidates(('DISPATCHED', 'CLAIMED', 'RUNNING', 'RESULT'), time.time()):
+        if job['phase'] == 'RESULT' and job['result_status'] in ('READY', 'FAILED'):
+            changed = _change(job, phase='DONE', status=job['result_status'], chunk_count=job['result_chunks'],
+                              completed_at=time.time(), lease_until=0)
+        elif job['attempt_count'] >= max_attempts:
+            changed = _change(job, phase='DONE', status='FAILED', result_status='FAILED',
+                              error_code='processing_timeout', error_message='Processing timed out. Retry this document.',
+                              worker_token=None, lease_until=0, completed_at=time.time())
         else:
-            changed = _requeue(job, _delay(job['delivery_attempts']))
+            changed = _requeue(job, _delay(job['attempt_count']))
         recovered += bool(changed)
     return recovered
 

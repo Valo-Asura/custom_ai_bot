@@ -20,10 +20,14 @@ def get_current_user(request: Request) -> dict[str, Any] | None:
     user_id = request.session.get('user_id')
     if not user_id:
         return None
+    cached = getattr(request.state, 'current_user', None)
+    if cached and cached['id'] == user_id:
+        return cached
     db = get_db()
     row = db.execute('SELECT id, email, role, created_at FROM users WHERE id = ?', (user_id,)).fetchone()
     if row:
-        return dict(row)
+        request.state.current_user = dict(row)
+        return request.state.current_user
     if settings()['IS_VERCEL'] and not settings()['MONGODB_URI']:
         return restore_legacy_session(request.session)
     request.session.clear()

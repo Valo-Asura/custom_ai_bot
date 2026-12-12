@@ -42,7 +42,7 @@ def _clean_secret(value: str | None) -> str:
 class Config:
     IS_VERCEL = bool(os.getenv('VERCEL'))
     SESSION_COOKIE_SAMESITE = 'Lax'
-    SESSION_COOKIE_SECURE = IS_VERCEL
+    SESSION_COOKIE_SECURE = IS_VERCEL or _env_flag('SESSION_COOKIE_SECURE')
     SECRET_KEY = os.getenv('APP_SECRET_KEY') or os.getenv('FLASK_SECRET_KEY', 'dev-secret-key-change-me')
     ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@example.com')
     ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'admin123')
@@ -89,13 +89,7 @@ class Config:
     CHAT_PROVIDERS = ['groq', 'openrouter', 'gemini', 'huggingface', 'ollama']
     EMBEDDING_PROVIDERS = ['gemini', 'huggingface', 'ollama', 'pinecone', 'sentence-transformers', 'fastembed']
 
-    N8N_ENABLED = _env_flag('N8N_ENABLED')
-    N8N_TRANSPORT = os.getenv('N8N_TRANSPORT', 'callback').strip().lower()
-    N8N_WEBHOOK_URL = os.getenv('N8N_WEBHOOK_URL', '').strip()
-    N8N_WEBHOOK_SECRET = os.getenv('N8N_WEBHOOK_SECRET', '')
-    N8N_INTERNAL_SECRET = os.getenv('N8N_INTERNAL_SECRET', '')
-    N8N_CALLBACK_SECRET = os.getenv('N8N_CALLBACK_SECRET', '')
-    N8N_REQUEST_TIMEOUT = float(os.getenv('N8N_REQUEST_TIMEOUT', '8'))
+    BACKGROUND_INGESTION = _env_flag('BACKGROUND_INGESTION')
     INGESTION_MAX_CONCURRENCY = int(os.getenv('INGESTION_MAX_CONCURRENCY', '2'))
     INGESTION_MAX_RETRIES = int(os.getenv('INGESTION_MAX_RETRIES', '3'))
     INGESTION_POLL_INTERVAL = float(os.getenv('INGESTION_POLL_INTERVAL', '2'))

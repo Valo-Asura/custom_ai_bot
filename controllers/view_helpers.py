@@ -1,6 +1,6 @@
 from fastapi import Request
 from starlette.datastructures import FormData
-from starlette.responses import RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from starlette.templating import Jinja2Templates
 
 from config import BASE_DIR
@@ -42,15 +42,17 @@ async def chat_payload(request: Request):
 
 def render_react_page(request: Request, page: str, title: str, **props: object):
     user = get_current_user(request)
+    bootstrap = {
+        'page': page,
+        'props': props,
+        'currentUser': {'role': user['role']} if user else None,
+        'flashes': request.session.pop('_flashes', []),
+        'title': title,
+    }
+    headers = {'Cache-Control': 'private, no-store', 'Vary': 'X-Page-Data'}
+    if request.method == 'GET' and request.headers.get('X-Page-Data') == '1':
+        return JSONResponse(bootstrap, headers=headers)
     return templates.TemplateResponse(
-        request=request,
-        name='react_page.html',
-        context={
-            'page_title': title,
-            'react_page': page,
-            'react_props': props,
-            'react_user': {'role': user['role']} if user else None,
-            'flashes': request.session.pop('_flashes', []),
-            'is_vercel': settings()['IS_VERCEL'],
-        },
+        request=request, name='react_page.html', headers=headers,
+        context={'bootstrap': bootstrap, 'is_vercel': settings()['IS_VERCEL']},
     )

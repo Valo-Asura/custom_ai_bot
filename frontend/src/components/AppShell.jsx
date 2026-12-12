@@ -1,7 +1,8 @@
 import React from 'react';
+import LoadingWheel from './LoadingWheel';
 import NavLink from './NavLink';
 
-export default function AppShell({ currentUser, flashes = [], children }) {
+export default function AppShell({ loading, currentUser, flashes = [], children }) {
   const loginHref = currentUser ? '/dashboard' : '/login';
   return <>
     <header className="site-header"><div className="container">
@@ -13,7 +14,8 @@ export default function AppShell({ currentUser, flashes = [], children }) {
         </> : <><NavLink href="/login">Login</NavLink><NavLink href="/signup">Signup</NavLink></>}</nav>
       </div>
     </div></header>
-    <main className="container page-shell">
+    {loading && <div role="status" className="page-loading"><LoadingWheel />Loading…</div>}
+    <main className="container page-shell" tabIndex={-1} aria-busy={loading} inert={loading}>
       {flashes.length > 0 && <section className="flash-stack" aria-live="polite">{flashes.map(([category, message], index) => <div className={`flash flash-${category}`} key={`${category}-${index}`}>{message}</div>)}</section>}
       {children}
     </main>

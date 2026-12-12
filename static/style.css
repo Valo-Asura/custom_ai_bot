@@ -331,6 +331,14 @@ input:focus, select:focus, textarea:focus {
 
 textarea { resize: vertical; min-height: 100px; }
 
+input[type="checkbox"] {
+  appearance: auto;
+  accent-color: var(--accent);
+  width: 1em;
+  height: 1em;
+  padding: 0;
+}
+
 select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%231E293B' stroke-width='2.5'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
@@ -877,4 +885,41 @@ tr:hover td { background: var(--muted-bg); }
   .masthead-meta span:not(:first-child) {
     display: none;
   }
+}
+
+/* Navigation keeps the current page in view until fresh data arrives. */
+.page-shell:focus { outline: none; }
+.page-loading {
+  position: fixed;
+  z-index: 100;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  padding: 9px 18px;
+  border: 2px solid var(--border);
+  border-radius: var(--r-full);
+  box-shadow: var(--shadow-pop-sm);
+  color: var(--fg);
+  background: var(--card-bg);
+  pointer-events: none;
+  font-weight: 700;
+}
+.loading-wheel {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  flex: none;
+  vertical-align: -0.16em;
+  margin-right: 0.5em;
+  border: 0.16em solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: wheel-turn 0.75s linear infinite;
+}
+.page-loading .loading-wheel { color: var(--accent); }
+@keyframes wheel-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .loading-wheel { animation: none; }
 }

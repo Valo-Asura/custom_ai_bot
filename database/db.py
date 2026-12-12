@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from threading import Lock
+from time import monotonic
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +25,9 @@ _mongo_client: MongoClient | None = None
 _mongo_unavailable_reason: str | None = None
 _mongo_verified = False
 _mongo_indexes_ready = False
+_mongo_retry_at = 0.0
+_sqlite_init_lock = Lock()
+_sqlite_files: dict[Path, tuple[int, int]] = {}
 
 
 def _now_timestamp() -> str:
@@ -400,7 +405,17 @@ def _sqlite_connection() -> sqlite3.Connection:
     connection = sqlite3.connect(database_path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA foreign_keys = ON;')
-    _init_sqlite_connection(connection)
+    # Bootstrap once per database file per process, including a recreated fallback.
+    with _sqlite_init_lock:
+        stat = database_path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        if _sqlite_files.get(database_path) != identity or stat.st_size == 0:
+            try:
+                _init_sqlite_connection(connection)
+            except Exception:
+                connection.close()
+                raise
+            _sqlite_files[database_path] = identity
     return connection
 
 
@@ -422,7 +437,10 @@ def get_db() -> Any:
     state = operation_state()
     if 'db' not in state:
         if _using_mongodb():
-            global _mongo_unavailable_reason, _mongo_verified
+            global _mongo_unavailable_reason, _mongo_verified, _mongo_retry_at
+            if not settings().get('BACKGROUND_INGESTION') and monotonic() < _mongo_retry_at:
+                state['db'] = _sqlite_connection()
+                return state['db']
             try:
                 mongo_db = _get_mongo_db()
                 if not _mongo_verified:
@@ -431,11 +449,13 @@ def get_db() -> Any:
                 _mongo_unavailable_reason = None
                 state['db'] = mongo_db
             except Exception as exc:
-                if settings().get('N8N_ENABLED'):
+                if settings().get('BACKGROUND_INGESTION'):
                     # The durable queue and session identities must share one database.
                     _mongo_unavailable_reason = 'connection unavailable'
                     raise RuntimeError('The ingestion database is unavailable.') from None
-                _mongo_unavailable_reason = str(exc)
+                # Avoid a new DNS lookup on every navigation during an outage.
+                _mongo_retry_at = monotonic() + 30
+                _mongo_unavailable_reason = 'connection unavailable'
                 state['db'] = _sqlite_connection()
         else:
             state['db'] = _sqlite_connection()
@@ -481,17 +501,11 @@ def _init_mongo_indexes(adapter: MongoDatabase) -> None:
 def init_db() -> None:
     db = get_db()
     if isinstance(db, MongoDatabase):
-        if settings().get('N8N_ENABLED'):
+        if settings().get('BACKGROUND_INGESTION'):
             from database.ingestion_store import ensure_mongo_indexes
             ensure_mongo_indexes(db)
         _init_mongo_indexes(db)
         ensure_default_admin()
-        return
-
-    schema_path = BASE_DIR / 'database' / 'schema.sql'
-    db.executescript(schema_path.read_text(encoding='utf-8'))
-    db.commit()
-    ensure_default_admin()
 
 
 def ensure_default_admin() -> None:

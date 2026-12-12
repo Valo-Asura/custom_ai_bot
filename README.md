@@ -40,7 +40,7 @@ https://personal-ai-bot-builder-sigma.vercel.app
 | Chunking | `langchain-text-splitters` |
 | Chat | Groq, OpenRouter, Gemini, Hugging Face, Ollama |
 | Embeddings | Gemini, Hugging Face, Pinecone, Ollama, sentence-transformers, FastEmbed |
-| Deploy | Vercel Python Functions |
+| Deploy | [Compute Engine with a Python worker](deploy/gce/README.md) or Vercel Python Functions |
 
 ## Project Structure
 
@@ -74,14 +74,14 @@ flowchart LR
     A[Upload file] --> B[Extract text]
     B --> C[Split chunks]
     C --> D[Create embeddings]
-    D --> E[Pinecone namespace]
+    D --> E[SQLite or Pinecone vector index]
     F[Ask question] --> G[Embed query]
     G --> H[Retrieve chunks]
     H --> I[Build prompt]
     I --> J[Generate answer]
 ```
 
-For credential-free local ingestion, use the [FastEmbed and SQLite setup](docs/ingestion.md#local-setup). Enable [background document ingestion](docs/ingestion.md) to queue uploads in SQLite or MongoDB, orchestrate them with n8n, and process documents in a dedicated Python worker. The synchronous upload path is available when the feature flag is off.
+For credential-free local ingestion, use the [FastEmbed and SQLite setup](docs/ingestion.md#local-setup). Enable [background document ingestion](docs/ingestion.md) to queue uploads in SQLite or MongoDB, and process them directly in a dedicated Python worker. The synchronous upload path is available when the feature flag is off.
 
 ## Performance Notes
 

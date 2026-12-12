@@ -23,7 +23,7 @@ def upload(request: Request, current_user: dict = Depends(require_user), form: F
     user_id = int(current_user['id'])
 
     if request.method == 'POST':
-        if settings()['N8N_ENABLED']:
+        if settings()['BACKGROUND_INGESTION']:
             if not same_origin(request) or not allow_mutation(user_id):
                 flash(request, 'Upload could not be accepted. Try again from this page in one minute.', 'error')
                 return redirect('/upload')
@@ -55,9 +55,9 @@ def upload(request: Request, current_user: dict = Depends(require_user), form: F
         request,
         'upload',
         'Upload | RAG Bot Builder',
-        asyncEnabled=settings()['N8N_ENABLED'],
+        asyncEnabled=settings()['BACKGROUND_INGESTION'],
         maxSizeMb=settings()['MAX_CONTENT_LENGTH_MB'],
-        jobs=[public_job(job) for job in job_store.list_jobs(user_id)] if settings()['N8N_ENABLED'] else [],
+        jobs=[public_job(job) for job in job_store.list_jobs(user_id)] if settings()['BACKGROUND_INGESTION'] else [],
         documents=[
             {key: document[key] for key in ('id', 'original_filename', 'file_type', 'chunk_count')}
             for document in list_user_documents(user_id)
@@ -66,7 +66,7 @@ def upload(request: Request, current_user: dict = Depends(require_user), form: F
 
 @router.post('/upload/documents/{document_id:int}/delete')
 def upload_delete_document(document_id: int, request: Request, current_user: dict = Depends(require_user)):
-    if settings()['N8N_ENABLED'] and not same_origin(request):
+    if settings()['BACKGROUND_INGESTION'] and not same_origin(request):
         return redirect('/upload')
     document = get_document_by_id(document_id)
     if not document or int(document['user_id']) != int(current_user['id']):
@@ -83,12 +83,12 @@ def upload_delete_document(document_id: int, request: Request, current_user: dic
 @router.post('/upload/clear')
 def upload_clear(request: Request, current_user: dict = Depends(require_user)):
     user_id = int(current_user['id'])
-    if settings()['N8N_ENABLED'] and not same_origin(request):
+    if settings()['BACKGROUND_INGESTION'] and not same_origin(request):
         return redirect('/upload')
     try:
         for document in list_user_documents(user_id):
             delete_document_assets(document)
-        if not settings()['N8N_ENABLED']:
+        if not settings()['BACKGROUND_INGESTION']:
             delete_namespace(user_id)
     except (ValueError, RuntimeError):
         flash(request, 'Some documents could not be cleared yet. Retry after processing finishes.', 'error')

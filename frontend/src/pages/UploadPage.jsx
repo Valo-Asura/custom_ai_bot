@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import LoadingWheel from '../components/LoadingWheel';
 
 const stageNames = {
   QUEUED: 'Queued', EXTRACTING: 'Extracting text', CHUNKING: 'Chunking',
@@ -75,6 +76,7 @@ export default function UploadPage({ documents = [], jobs = [], asyncEnabled = f
     const files = Array.from(form.elements.document.files);
     setNotice(''); setErrors([]);
     for (const file of files) {
+      if (!form.isConnected) break;
       if (file.size > maxSizeMb * 1024 * 1024) {
         setErrors(prev => [...prev, file.name + ' exceeds the file size limit.']);
         continue;
@@ -118,7 +120,7 @@ export default function UploadPage({ documents = [], jobs = [], asyncEnabled = f
           <h2 className="heading-spaced">Upload Document{asyncEnabled ? 's' : ''}</h2>
           <form method="post" action="/upload" encType="multipart/form-data" className="stack-form" onSubmit={upload}>
             <label>Document{asyncEnabled ? 's' : ''}<input type="file" name="document" accept=".pdf,.txt,.docx" multiple={asyncEnabled} required /></label>
-            <button disabled={Boolean(transfer)}>{transfer ? (asyncEnabled ? 'Uploading…' : 'Indexing…') : 'Upload and Index →'}</button>
+            <button disabled={Boolean(transfer)}>{transfer && <LoadingWheel />}{transfer ? (asyncEnabled ? 'Uploading…' : 'Indexing…') : 'Upload and Index →'}</button>
           </form>
           {asyncEnabled && transfer && <p role="status">Uploading {transfer.name} {transfer.percent != null && transfer.percent + '%'}</p>}
           <div aria-live="polite">{notice && <p>{notice}</p>}{pollError && <p>{pollError}</p>}</div>
@@ -129,10 +131,10 @@ export default function UploadPage({ documents = [], jobs = [], asyncEnabled = f
           {byDocument.size ? <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Filename</th><th>{asyncEnabled ? 'Status' : 'Type'}</th><th>Chunks</th><th>Action</th></tr></thead>
             <tbody>{Array.from(byDocument.values()).map(doc => <tr key={doc.id}>
               <td style={{ overflowWrap: 'anywhere' }}>{doc.original_filename}</td>
-              <td><span>{asyncEnabled ? stageNames[doc.job?.status || 'READY'] : doc.file_type}</span>
+              <td><span>{doc.job && !finished(doc.job) && <LoadingWheel />}{asyncEnabled ? stageNames[doc.job?.status || 'READY'] : doc.file_type}</span>
                 {doc.job?.error_message && <p>{doc.job.error_message}</p>}</td>
               <td>{doc.chunk_count || '—'}</td><td>
-                {doc.job?.status === 'FAILED' && doc.job.error_code !== 'deleting' && <button type="button" disabled={retrying === doc.job.job_id} onClick={() => retry(doc.job)}>Retry</button>}
+                {doc.job?.status === 'FAILED' && doc.job.error_code !== 'deleting' && <button type="button" disabled={Boolean(retrying)} onClick={() => retry(doc.job)}>{retrying === doc.job.job_id ? <><LoadingWheel />Retrying…</> : 'Retry'}</button>}
                 <form action={'/upload/documents/' + doc.id + '/delete'} method="post" className="inline-form" onSubmit={e => { if (!window.confirm('Delete this document?')) e.preventDefault(); }}>
                   <button className="danger-button small-danger-button">Delete</button>
                 </form>

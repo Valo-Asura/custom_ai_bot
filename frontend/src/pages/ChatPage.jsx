@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import LoadingWheel from '../components/LoadingWheel';
 import ChatBubble from '../components/ChatBubble';
 
 async function readChatStream(response, onDelta) {
@@ -95,7 +96,7 @@ export default function ChatPage({ messages: initialMessages = [], streamEnabled
       <section className="card chat-card">
         <div id="chat-log" className="chat-log" ref={logRef} aria-live="polite">{messages.length ? messages.map((message, index) => <ChatBubble message={message} key={message.id ?? `${message.role}-${index}`} />) : <div className="chat-bubble assistant"><strong>Assistant</strong><p>No messages yet. Upload documents, then ask a question.</p></div>}</div>
         <form id="chat-form" className="chat-form" action="/chat/send" method="post" onSubmit={sendMessage}>
-          <div className="chat-input-row"><textarea id="chat-input" name="message" ref={inputRef} rows="2" maxLength="280" placeholder="Ask a question. Enter sends, Shift+Enter adds a line." required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /><button type="submit" disabled={busy}>{busy ? 'Sending' : 'Send →'}</button></div>
+          <div className="chat-input-row"><textarea id="chat-input" name="message" ref={inputRef} rows="2" maxLength="280" placeholder="Ask a question. Enter sends, Shift+Enter adds a line." required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /><button type="submit" disabled={busy}>{busy ? <><LoadingWheel />Sending…</> : 'Send →'}</button></div>
           <div className="chat-actions"><span id="chat-status" className="muted" aria-live="polite">{status}</span></div>
         </form>
       </section>

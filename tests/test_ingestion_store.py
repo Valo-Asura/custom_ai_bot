@@ -20,7 +20,7 @@ class StoreScenarios:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.config = {k: getattr(Config, k) for k in dir(Config) if k.isupper()}
-        self.config.update(TESTING=True, N8N_ENABLED=True, MONGODB_URI='',
+        self.config.update(TESTING=True, BACKGROUND_INGESTION=True, MONGODB_URI='',
                            DATABASE_PATH=Path(self.temp.name) / 'test.db')
         self.setup_backend()
         self.enterContext(database_scope(self.config))
@@ -42,10 +42,6 @@ class StoreScenarios:
 
     def running(self):
         job, _ = self.new_job()
-        self.assertIsNotNone(store.reserve_delivery(3, 15))
-        self.assertIsNotNone(store.claim(job['job_id'], 'wf', 15, request_id=job['request_id']))
-        self.assertTrue(store.request_processing(job['job_id'], 'wf'))
-        self.assertTrue(store.request_processing(job['job_id'], 'wf'))
         work = store.take_work(20)
         self.assertIsNone(store.take_work(20))
         return work
@@ -83,20 +79,12 @@ class StoreScenarios:
         self.assertEqual(len(store.list_jobs(1)), 2)
         self.assertFalse(self.new_job(b'identical')[1])
 
-    def test_one_claimant_and_one_worker(self):
-        job, _ = self.new_job()
-        winners = self.concurrently(lambda _: store.reserve_delivery(3, 15), range(8))
-        self.assertEqual(sum(bool(row) for row in winners), 1)
-        result = self.concurrently(lambda i: store.claim(job['job_id'], str(i), 15), range(8))
-        winners = [row for row in result if row]
-        self.assertEqual(len(winners), 1)
-        winner = winners[0]
-        self.assertEqual(store.claim(job['job_id'], winner['execution_id'], 15)['attempt_count'], 1)
-        self.assertTrue(store.request_processing(job['job_id'], winner['execution_id']))
+    def test_one_worker(self):
+        self.new_job()
         workers = self.concurrently(lambda _: store.take_work(10), range(8))
         self.assertEqual(sum(bool(row) for row in workers), 1)
 
-    def test_publication_and_callback_ordering(self):
+    def test_atomic_publication(self):
         work = self.running()
         job_id, token = work['job_id'], work['worker_token']
         self.assertFalse(store.begin_delete(work['document_id'], 1))
@@ -104,17 +92,10 @@ class StoreScenarios:
         self.assertTrue(store.stage(job_id, token, 'INDEXING', 15))
         self.assertTrue(store.stage(job_id, token, 'EMBEDDING', 15))
         self.assertEqual(store.get_job(job_id)['status'], 'INDEXING')
-        self.assertFalse(store.callback(job_id, 'wf', 'READY'))
         self.assertTrue(store.finish(job_id, token, 6))
         self.assertFalse(store.finish(job_id, token, 7))
-        self.assertFalse(store.callback(job_id, 'wf', 'FAILED'))
-        self.assertFalse(store.callback(job_id, 'other-execution', 'READY'))
         db = get_db()
         read_doc = lambda: db.execute('SELECT * FROM uploaded_documents WHERE id = ?', (work['document_id'],)).fetchone()
-        self.assertEqual(read_doc()['chunk_count'], 0)
-        self.assertTrue(store.callback(job_id, 'wf', 'READY'))
-        self.assertTrue(store.callback(job_id, 'wf', 'READY'))
-        self.assertFalse(store.callback(job_id, 'wf', 'FAILED'))
         self.assertEqual(read_doc()['chunk_count'], 6)
         self.assertNotIn('content', dict(read_doc()))
         self.assertTrue(store.begin_delete(work['document_id'], 1))
@@ -124,17 +105,14 @@ class StoreScenarios:
         db.commit()
         self.assertIsNone(store.get_content(job_id))
 
-    def test_recovery_after_unavailable_workflow_and_expired_worker(self):
+    def test_recovery_after_expired_worker(self):
         original, _ = self.new_job()
         job_id = original['job_id']
-        delivery = store.reserve_delivery(2, 15)
-        self.expire(delivery)
+        work = store.take_work(15)
+        self.expire(work)
         self.assertEqual(store.recover(2), 1)
-        self.assertIsNone(store.reserve_delivery(2, 10))  # exponential backoff
+        self.assertIsNone(store.take_work(10))  # exponential backoff
         self.expire(original)
-        self.assertIsNotNone(store.reserve_delivery(2, 15))
-        self.assertIsNotNone(store.claim(job_id, 'wf', 15))
-        self.assertTrue(store.request_processing(job_id, 'wf'))
         work = store.take_work(15)
         self.expire(work)
         self.assertFalse(store.renew_work(job_id, work['worker_token'], 15))
@@ -144,25 +122,16 @@ class StoreScenarios:
         retry = store.retry_job(job_id, 1)
         self.assertNotEqual(retry['request_id'], original['request_id'])
         self.assertEqual(retry['attempt_count'], 0)
-        self.assertIsNotNone(store.reserve_delivery(2, 15))
-        self.assertIsNone(store.claim(job_id, 'old', 15, request_id=original['request_id']))
 
-    def test_transient_and_orphaned_result(self):
+    def test_transient_error_retry_limit(self):
         work = self.running()
         job_id = work['job_id']
         self.assertTrue(store.finish(job_id, work['worker_token'], error_code='provider_error',
                                     error_message='Try again.', retryable=True, max_attempts=2))
-        self.assertFalse(store.callback(job_id, 'wf', 'FAILED'))
         self.expire(work)
-        self.assertIsNotNone(store.reserve_delivery(2, 15))
-        self.assertIsNotNone(store.claim(job_id, 'wf2', 15))
-        self.assertTrue(store.request_processing(job_id, 'wf2'))
         work = store.take_work(10)
         self.assertTrue(store.finish(job_id, work['worker_token'], error_code='provider_error',
                                     error_message='Try again.', retryable=True, max_attempts=2))
-        self.expire(work)
-        self.assertFalse(store.callback(job_id, 'wf2', 'FAILED'))
-        self.assertEqual(store.recover(2), 1)
         self.assertEqual(store.get_job(job_id)['status'], 'FAILED')
 
     def test_legacy_document_counts_and_empty_source_not_leaked(self):

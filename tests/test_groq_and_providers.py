@@ -30,7 +30,7 @@ class TestGroqAndProviders(unittest.TestCase):
             TESTING = True
             SECRET_KEY = 'test-secret'
             GROQ_API_KEY = ''
-            N8N_ENABLED = False
+            BACKGROUND_INGESTION = False
             VECTOR_BACKEND = 'pinecone'
             MONGODB_URI = ''
             DATABASE_PATH = root / 'test.db'

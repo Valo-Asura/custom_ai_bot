@@ -1,4 +1,5 @@
 import React from 'react';
+import usePageNavigation from './lib/usePageNavigation';
 import AppShell from './components/AppShell';
 import { LoginPage, SignupPage } from './pages/AuthPages';
 import DashboardPage from './pages/DashboardPage';
@@ -23,6 +24,7 @@ function Page({ page, props }) {
 }
 
 export default function App({ bootstrap }) {
-  const { page, props = {}, currentUser, flashes = [] } = bootstrap;
-  return <AppShell currentUser={currentUser} flashes={flashes}><Page page={page} props={props} /></AppShell>;
+  const [state, loading] = usePageNavigation(bootstrap);
+  const { page, props = {}, currentUser, flashes = [] } = state;
+  return <AppShell loading={loading} currentUser={currentUser} flashes={flashes}><Page key={page} page={page} props={props} /></AppShell>;
 }
