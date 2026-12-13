@@ -27,9 +27,9 @@ host="ragbot.$ip.sslip.io"
 echo "Deployment target https://$host"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
-tar -czf "$archive" app.py config.py runtime.py requirements.txt requirements-local.txt \
-  controllers/*.py services/*.py database/*.py database/schema.sql static/dist/app.{js,css} \
-  templates/react_page.html deploy/gce/install.sh
+tar -czf "$archive" app.py requirements.txt requirements-local.txt \
+  backend/*.py backend/*/*.py backend/database/schema.sql backend/views/templates/*.html \
+  static/dist/app.{js,css} deploy/gce/install.sh
 for attempt in {1..12}; do
   if gcloud compute scp --zone="$zone" --project="$project" "$archive" "$vm:ragbot.tar.gz"; then
     break

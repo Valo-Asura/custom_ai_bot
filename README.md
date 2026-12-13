@@ -1,14 +1,123 @@
 # Personal RAG AI Bot Builder
 
-A lightweight FastAPI app for building personal AI assistants that answer from uploaded documents.
+Build a personal assistant that answers questions using uploaded TXT, PDF and DOCX files. FastAPI serves the React interface and manages sessions. A Python worker indexes documents for retrieval.
 
-Users can create a bot profile, choose AI providers, upload PDF/DOCX/TXT files, and chat against a private knowledge base.
+[Local app](http://127.0.0.1:8000) · [Vercel site](https://personal-ai-bot-builder-sigma.vercel.app) · [Document ingestion](docs/ingestion.md)
 
-Live app:
+## Project structure
+
+This project uses **MVC with a service layer**. Documents are the first feature grouped by business responsibility. Other features keep their existing layer folders until they need substantial changes. Each screen has a React page, and FastAPI controllers handle its HTTP requests. Models own queries and stored records. Services coordinate tasks that involve multiple models or an AI provider.
 
 ```text
-https://personal-ai-bot-builder-sigma.vercel.app
+app.py                         ASGI entry point for Uvicorn and Vercel
+backend/
+  application.py               FastAPI factory, startup and router registration
+  config.py                    Environment settings and validation
+  middleware.py                Request limits and response headers
+  runtime.py                   Per-operation configuration and database state
+  sessions.py                  Login session, access checks and flash messages
+  controllers/                 HTTP routes grouped by feature
+  features/documents/          Upload routes, job API, indexing, monitoring and persistence
+  models/                      Users, profiles, providers, messages and vector adapters
+  database/                    SQLite schema, connections and MongoDB adapter
+  services/                    Authentication, uploads, indexing, retrieval and LLM calls
+  views/                       Browser-safe response fields and HTML shell
+  workers/                     Independent ingestion process
+frontend/src/
+  features/documents/          Upload page and its job API client
+  pages/                       Other React screens
+  components/                  Shared navigation, chat bubbles and loading indicators
+  api/                         HTTP requests, upload progress and streamed chat
+  hooks/                       Client-side navigation and page loading
+  config/                      Provider and model choices
+  styles/                      Source CSS
+static/dist/                   Generated JavaScript and CSS served by FastAPI
+tests/                         Python unittest suite
+scripts/                       Offline ingestion benchmark
+docs/                          Ingestion guide and screenshots
+deploy/gce/                    Optional single-host deployment scripts
 ```
+
+Local SQLite files stay in `database/` at the project root. The schema and connection code live in `backend/database/`. Git ignores the local data, uploaded files and secrets.
+
+### Where to make a change
+
+| Task | Start here | Related code |
+| --- | --- | --- |
+| Change the Personality form | [PersonalityPage.jsx](frontend/src/pages/PersonalityPage.jsx) | [Controller](backend/controllers/personality.py) and [profile model](backend/models/personality.py) |
+| Change the fields returned to a browser | [Presenters](backend/views/presenters.py) | [Page rendering](backend/views/pages.py) |
+| Change upload validation | [Upload service](backend/features/documents/uploads.py) | [Upload page](frontend/src/features/documents/UploadPage.jsx) |
+| Change how jobs are claimed or retried | [Job model](backend/features/documents/jobs.py) | [Worker](backend/workers/ingestion.py) |
+| Change the prompt or retrieval logic | [RAG service](backend/services/rag.py) | [LLM providers](backend/services/llm.py) and [vector access](backend/models/vectors.py) |
+
+### How an upload reaches Ready
+
+```mermaid
+flowchart LR
+    UI[React Upload page] -->|POST file| API[Jobs controller]
+    API --> Ingest[Ingestion service]
+    Ingest -->|Queue| Jobs[(Job records)]
+    Worker[Python worker] -->|Claim job| Jobs
+    Worker --> Process[Extract, split and embed]
+    Process --> Index[(Vector index)]
+    Process -->|Publish Ready and chunk count| Jobs
+    UI -->|GET status| API
+    API -->|Read status| Jobs
+```
+
+React can change how progress is displayed without changing indexing. Both regular and streaming chat use the same retrieval code. The worker also runs independently of web requests. These are the reasons to keep services and a worker alongside MVC.
+
+## Local setup
+
+Use Python 3.11 or newer and a Node.js version compatible with the project's Vite release. Run these commands from the repository root on macOS or Linux.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-local.txt
+test -f .env || cp .env.example .env
+npm ci --prefix frontend
+npm run build --prefix frontend
+```
+
+For a fresh installation, set a unique `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`. Generate an `APP_SECRET_KEY` with `.venv/bin/python -c "import secrets; print(secrets.token_hex(32))"`. Preserve existing credentials on an existing installation.
+
+Apply the [SQLite and FastEmbed settings](docs/ingestion.md#local-setup). Keep any existing database path to retain local accounts and uploaded data. Before starting the services, run `.venv/bin/python -m backend.credentials` to prepare the local encryption key and migrate existing provider credentials. Read [credential setup](docs/credentials.md) before upgrading a hosted installation. Start each process in its own terminal.
+
+**Web app**
+
+```bash
+.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+**Background worker** with `BACKGROUND_INGESTION=true`
+
+```bash
+.venv/bin/python -m backend.workers.ingestion
+```
+
+Sign in at [localhost](http://127.0.0.1:8000), select a chat provider under **Providers**, and upload a document. FastEmbed downloads its model on first use. A chat provider is required to generate answers. The synchronous upload path is available with `BACKGROUND_INGESTION=false`.
+
+## Checks and maintenance
+
+[CI](.github/workflows/ci.yml) runs on pushes and pull requests. It validates the frontend build against the checked-in assets, checks formatting, runs SQLite and disposable MongoDB tests, and exercises login, navigation, upload, re-indexing and chat in Chromium. It does not deploy. To run the same browser checks locally, install `requirements-dev.txt`, run `.venv/bin/python -m playwright install chromium`, and set `RUN_BROWSER_TESTS=1` for unittest discovery.
+
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python scripts/benchmark_ingestion.py --runs 1 --paragraphs 12 --delay-ms 1
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+- Tests use isolated databases and mock external AI calls. MongoDB integration checks run only when `INGESTION_TEST_MONGO_URI` points to a test instance.
+- Use `ruff.toml` for Python formatting and `frontend/.prettierrc.json` for JavaScript and JSX. Rebuild with `npm run build --prefix frontend` after editing frontend source. Update the asset version in [the HTML shell](backend/views/templates/react_page.html) when replacing an immutable bundle.
+- Use `/healthz` for process liveness and `/readyz` for readiness. Worker status is also visible in Admin. Use `/healthz?deep=1` to check remote dependencies. Verify background processing with an actual upload.
+- Keep provider secrets out of responses and logs. Saved keys use authenticated encryption. Back up the encryption key separately from the database.
+
+## Hosting
+
+Use a persistent disk for SQLite and run the API and worker on the same machine. See the [single-host deployment notes](deploy/gce/README.md). For a separate worker host, use a shared MongoDB database and hosted vector index. Create the MongoDB indexes before serving concurrent requests.
+
+The Vercel entry point is `app.py`. Its temporary filesystem cannot preserve a local SQLite database across deployments. See [hosting and worker requirements](docs/ingestion.md#hosting).
 
 ## Screenshots
 
@@ -23,183 +132,3 @@ https://personal-ai-bot-builder-sigma.vercel.app
 | Chat | Personality |
 | --- | --- |
 | ![Chat workflow](docs/screenshots/05-chat-workflow.png) | ![Personality setup](docs/screenshots/06-personality.png) |
-
-## Stack
-
-| Layer | Tech |
-| --- | --- |
-| App | FastAPI application factory |
-| Controllers | Route modules in `controllers/` |
-| Views | React pages bootstrapped by FastAPI from `templates/react_page.html` |
-| Services | Business logic in `services/` |
-| UI | React, Vite, CSS design tokens |
-| Auth | Signed Starlette sessions, user/admin guards |
-| Data | MongoDB Atlas in production, SQLite locally |
-| Vector DB | SQLite for a small local index or Pinecone for hosted deployments |
-| Documents | pypdf, python-docx, TXT parser |
-| Chunking | `langchain-text-splitters` |
-| Chat | Groq, OpenRouter, Gemini, Hugging Face, Ollama |
-| Embeddings | Gemini, Hugging Face, Pinecone, Ollama, sentence-transformers, FastEmbed |
-| Deploy | [Compute Engine with a Python worker](deploy/gce/README.md) or Vercel Python Functions |
-
-## Project Structure
-
-```text
-app.py                 # FastAPI app factory and bootstrap
-config.py              # Runtime config and environment defaults
-controllers/           # Route handlers grouped by workflow
-database/              # SQLite schema plus MongoDB/SQLite adapter layer
-services/              # Auth, RAG, provider, document, and vector logic
-templates/             # FastAPI-to-React bootstrap shell
-frontend/src/           # React application and page components
-frontend/package.json   # Frontend dependencies and Vite commands
-static/style.css        # Theme styles and design tokens
-static/dist/            # Built React assets served by FastAPI and Vercel
-docs/screenshots/      # README screenshots
-uploads/               # Local upload folder; ignored except .gitkeep
-```
-
-The FastAPI application remains the backend for sessions, forms, uploads, and service calls. React renders the interface from page data supplied by FastAPI, while the existing routes and server-side workflows remain in place.
-
-The backend structure follows a practical MVC split:
-
-- **Controllers:** request/response flow only
-- **Views:** React components in `frontend/src/`, with FastAPI-provided page data
-- **Model/Data:** `database/` persistence adapter plus service-layer domain operations
-
-## Workflow
-
-```mermaid
-flowchart LR
-    A[Upload file] --> B[Extract text]
-    B --> C[Split chunks]
-    C --> D[Create embeddings]
-    D --> E[SQLite or Pinecone vector index]
-    F[Ask question] --> G[Embed query]
-    G --> H[Retrieve chunks]
-    H --> I[Build prompt]
-    I --> J[Generate answer]
-```
-
-For credential-free local ingestion, use the [FastEmbed and SQLite setup](docs/ingestion.md#local-setup). Enable [background document ingestion](docs/ingestion.md) to queue uploads in SQLite or MongoDB, and process them directly in a dedicated Python worker. The synchronous upload path is available when the feature flag is off.
-
-## Performance Notes
-
-- Static CSS/JS is served with immutable cache headers.
-- UI uses system fonts, so no remote font request is needed.
-- Page-load animation was removed to avoid first-paint work and screenshot fade.
-- React page components and interactions live in `frontend/src/main.jsx`.
-- Vite bundles the React app into `static/dist/` for FastAPI and Vercel.
-- Chat defaults are tuned for Vercel free-tier response time: shorter HTTP read timeout, smaller answer token budget, and fewer retrieved chunks.
-- Local-only providers fail fast on Vercel instead of hanging.
-- SQLite fallback creates its schema on connection, so local/dev fallback recovers if the generated DB file is removed.
-
-## Local Setup
-
-From the project folder:
-
-```bash
-cd /path/to/custom_ai_bot
-```
-
-Install the Python dependencies and build the React frontend:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-cd frontend
-npm install
-npm run build
-cd ..
-```
-
-Run locally:
-
-```bash
-.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
-```
-
-Open:
-
-```text
-http://127.0.0.1:8000
-```
-
-Default local admin credentials come from environment variables:
-
-```bash
-ADMIN_EMAIL=admin@example.com
-ADMIN_PASSWORD=admin123
-```
-
-## Required Environment
-
-```bash
-APP_SECRET_KEY=replace-me
-MONGODB_URI=mongodb+srv://...
-MONGODB_DB_NAME=personal-ai-bot-builder
-
-GROQ_API_KEY=...
-GEMINI_API_KEY=...
-PINECONE_API_KEY=...
-PINECONE_INDEX_NAME=personal-ai-bot
-
-DEFAULT_CHAT_PROVIDER=groq
-DEFAULT_CHAT_MODEL=llama-3.3-70b-versatile
-DEFAULT_EMBEDDING_PROVIDER=gemini
-DEFAULT_EMBEDDING_MODEL=gemini-embedding-001
-```
-
-The generated `static/dist/` bundle is served by FastAPI. Rebuild it after frontend changes and before deploying to Vercel.
-
-For first MongoDB setup:
-
-```bash
-MONGO_AUTO_CREATE_INDEXES=1
-```
-
-After indexes exist on production:
-
-```bash
-MONGO_AUTO_CREATE_INDEXES=0
-```
-
-## Deploy
-
-```bash
-npx vercel deploy --prod
-```
-
-The project includes:
-
-- `vercel.json` for Python function routing and static cache headers
-- `.vercelignore` to keep local env files, virtualenvs, SQLite DB files, and uploads out of deployments
-- `.gitignore` to keep generated runtime files out of Git
-
-## Health Check
-
-```bash
-curl /healthz
-curl /healthz?deep=1
-```
-
-`/healthz` is shallow and fast. `?deep=1` checks remote dependencies.
-
-If MongoDB is unavailable, the app falls back to SQLite so the UI can still load. For durable production data, fix the MongoDB connection and verify `/healthz?deep=1`.
-
-## Limits
-
-- 2 uploaded documents per account
-- 5 MB max per file
-- 5 user chat messages per account
-- Uploaded filenames are sanitized
-- Pinecone retrieval is scoped to the account, compatible embedding model, and published documents
-
-## Notes For Maintenance
-
-- Keep route handlers in `controllers/`.
-- Keep external API and RAG behavior in `services/`.
-- Keep database query compatibility in `database/db.py`.
-- Do not commit `.env`, `.env.local`, `database/*.db`, virtualenv folders, or uploaded files.

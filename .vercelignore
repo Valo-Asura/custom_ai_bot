@@ -14,5 +14,12 @@ __pycache__
 __pycache__/
 *.pyc
 database/*.db
+database/*.db-*
+database/*.sqlite*
 uploads/*
 !uploads/.gitkeep
+
+.vscode/
+.ruff_cache/
+.pytest_cache/
+.DS_Store

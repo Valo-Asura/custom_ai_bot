@@ -3,7 +3,7 @@
 set -euo pipefail
 host=${1:?Provide the public DNS name for TLS}
 [[ $EUID -eq 0 && $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]
-test -f static/dist/app.js && test -f database/schema.sql || exit 1
+test -f static/dist/app.js && test -f backend/database/schema.sql || exit 1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y python3-venv caddy curl libgomp1
@@ -22,7 +22,8 @@ fi
 if [[ ! -e /etc/ragbot.env ]]; then
   (umask 077
    python3 - <<'PY' > /etc/ragbot.env
-import secrets
+import secrets, base64
+print("PROVIDER_ENCRYPTION_KEY=" + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
 print("APP_SECRET_KEY=" + secrets.token_hex(32))
 print("ADMIN_PASSWORD=" + secrets.token_urlsafe(24))
 PY
@@ -45,13 +46,13 @@ ENV
   )
 fi
 install -d /opt/ragbot
-cp -R app.py runtime.py config.py controllers database services templates static /opt/ragbot/
+cp -R app.py backend static /opt/ragbot/
 chown -R root:root /opt/ragbot
 chmod -R a+rX,go-w /opt/ragbot
 python3 -m venv /opt/ragbot/venv
 /opt/ragbot/venv/bin/pip install --no-cache-dir -r requirements.txt -r requirements-local.txt
 for service in api worker; do
-  args='services.ingestion_worker'
+  args='backend.workers.ingestion'
   if [[ $service == api ]]; then
     args='uvicorn app:app --host 127.0.0.1 --port 8000 --proxy-headers'
   fi
